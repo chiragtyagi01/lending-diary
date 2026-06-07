@@ -3,7 +3,7 @@ import {
   useEffect,
   useState,
   useCallback,
-  useLayoutEffect,
+  // useLayoutEffect,
   useMemo,
 } from "react";
 import { createClient } from "@/lib/supabase/client";
@@ -18,8 +18,8 @@ import {
 import {
   Plus,
   Search,
-  Moon,
-  Sun,
+  // Moon,
+  // Sun,
   History,
   Table,
   Pencil,
@@ -64,7 +64,7 @@ export default function Dashboard() {
 
   const [loans, setLoans] = useState<Loan[]>([]);
   const [loading, setLoading] = useState(true);
-  const [dark, setDark] = useState(false);
+  // const [dark, setDark] = useState(false);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("date-desc");
   const [showModal, setShowModal] = useState(false);
@@ -90,21 +90,21 @@ export default function Dashboard() {
     notes: "",
   });
 
-  // ── Theme ──
-  useLayoutEffect(() => {
-    const saved = localStorage.getItem("ld_dark") === "true";
-    document.documentElement.classList.toggle("dark", saved);
-    setDark(saved);
-  }, []);
+  // // ── Theme ──
+  // useLayoutEffect(() => {
+  //   const saved = localStorage.getItem("ld_dark") === "true";
+  //   document.documentElement.classList.toggle("dark", saved);
+  //   setDark(saved);
+  // }, []);
 
-  const toggleDark = useCallback(() => {
-    setDark((prev) => {
-      const next = !prev;
-      document.documentElement.classList.toggle("dark", next);
-      localStorage.setItem("ld_dark", String(next));
-      return next;
-    });
-  }, []);
+  // const toggleDark = useCallback(() => {
+  //   setDark((prev) => {
+  //     const next = !prev;
+  //     document.documentElement.classList.toggle("dark", next);
+  //     localStorage.setItem("ld_dark", String(next));
+  //     return next;
+  //   });
+  // }, []);
 
   // ── Fetch loans ──
   const fetchLoans = useCallback(async () => {
