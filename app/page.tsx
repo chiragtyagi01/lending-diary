@@ -1,5 +1,11 @@
 "use client";
-import { useEffect, useState, useCallback, useLayoutEffect } from "react";
+import {
+  useEffect,
+  useState,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+} from "react";
 import { createClient } from "@/lib/supabase/client";
 import { Loan, Repayment } from "@/types";
 import {
@@ -52,8 +58,10 @@ interface RepayInput {
 }
 
 export default function Dashboard() {
-  const supabase = createClient();
   const router = useRouter();
+  // ── Stable supabase client ──
+  const supabase = useMemo(() => createClient(), []);
+
   const [loans, setLoans] = useState<Loan[]>([]);
   const [loading, setLoading] = useState(true);
   const [dark, setDark] = useState(false);
@@ -82,7 +90,7 @@ export default function Dashboard() {
     notes: "",
   });
 
-  // ── Theme: read from localStorage once on mount, no setState in effect ──
+  // ── Theme ──
   useLayoutEffect(() => {
     const saved = localStorage.getItem("ld_dark") === "true";
     document.documentElement.classList.toggle("dark", saved);
@@ -98,13 +106,12 @@ export default function Dashboard() {
     });
   }, []);
 
-  // ── Fetch loans + repayments ──
+  // ── Fetch loans ──
   const fetchLoans = useCallback(async () => {
     const { data: loansData, error: loansError } = await supabase
       .from("loans")
       .select("*")
       .order("created_at", { ascending: false });
-
     if (loansError || !loansData) {
       setLoading(false);
       return;
@@ -119,12 +126,9 @@ export default function Dashboard() {
       ...l,
       repayments: (repData ?? []).filter((r: Repayment) => r.loan_id === l.id),
     }));
-
     setLoans(withReps);
     setLoading(false);
-    // supabase client is stable, safe to ignore
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [supabase]);
 
   useEffect(() => {
     fetchLoans();
@@ -136,7 +140,7 @@ export default function Dashboard() {
     router.push("/login");
   };
 
-  // ── Summary totals ──
+  // ── Summary ──
   const summary = loans.reduce(
     (acc, l) => {
       const c = calcLoan(l);
@@ -274,7 +278,6 @@ export default function Dashboard() {
     const amt = parseFloat(ri.amount);
     const setErr = (msg: string) =>
       setRepayError((prev) => ({ ...prev, [loan.id]: msg }));
-
     if (!amt || amt <= 0) return setErr("Enter a valid amount");
     if (amt > c.outstanding + 0.01)
       return setErr(`Max allowed: ${fmt(c.outstanding)}`);
@@ -283,12 +286,10 @@ export default function Dashboard() {
       return setErr("Date cannot be in the future");
     if (new Date(ri.date) < new Date(loan.date))
       return setErr("Date cannot be before loan date");
-
     const {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return;
-
     await supabase.from("repayments").insert({
       loan_id: loan.id,
       user_id: user.id,
@@ -296,8 +297,6 @@ export default function Dashboard() {
       date: ri.date,
       note: ri.note.trim() || null,
     });
-
-    // Auto-mark as paid if fully settled
     const mockRep: Repayment = {
       id: "",
       loan_id: loan.id,
@@ -311,10 +310,8 @@ export default function Dashboard() {
       ...loan,
       repayments: [...(loan.repayments ?? []), mockRep],
     });
-    if (newC.outstanding <= 0.005) {
+    if (newC.outstanding <= 0.005)
       await supabase.from("loans").update({ status: "paid" }).eq("id", loan.id);
-    }
-
     setRepayInputs((prev) => ({
       ...prev,
       [loan.id]: {
@@ -330,12 +327,11 @@ export default function Dashboard() {
 
   const deleteRepayment = async (loan: Loan, repId: string) => {
     await supabase.from("repayments").delete().eq("id", repId);
-    if (loan.status === "paid") {
+    if (loan.status === "paid")
       await supabase
         .from("loans")
         .update({ status: "active" })
         .eq("id", loan.id);
-    }
     await fetchLoans();
     setOpenPanels((prev) => ({ ...prev, [loan.id]: "repay" }));
   };
@@ -363,12 +359,12 @@ export default function Dashboard() {
           <span>📒</span> Lending Diary
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <button
+          {/* <button
             onClick={toggleDark}
             className="p-2 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700"
           >
             {dark ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
+          </button> */}
           <button
             onClick={signOut}
             className="text-sm text-gray-500 hover:text-red-500 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800"
@@ -533,34 +529,34 @@ export default function Dashboard() {
                       )}
                     </div>
                   </div>
-                  <div className="flex gap-1.5 items-center text-gray-500">
+                  <div className="flex gap-1.5 items-center justify-end">
                     <button
                       onClick={() => togglePanel(loan.id, "repay")}
                       title="Repayments"
                       className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
                     >
-                      <History size={15} />
+                      <History size={20} />
                     </button>
                     <button
                       onClick={() => togglePanel(loan.id, "breakdown")}
                       title="Breakdown"
                       className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
                     >
-                      <Table size={15} />
+                      <Table size={20} />
                     </button>
                     <button
                       onClick={() => openEdit(loan)}
                       title="Edit"
                       className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
                     >
-                      <Pencil size={15} />
+                      <Pencil size={20} />
                     </button>
                     <button
                       onClick={() => setConfirmDelete(loan.id)}
                       title="Delete"
                       className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-red-100 dark:hover:bg-red-900/30 text-gray-500 hover:text-red-500"
                     >
-                      <Trash2 size={15} />
+                      <Trash2 size={20} />
                     </button>
                   </div>
                 </div>
