@@ -1,5 +1,5 @@
 export type LoanStatus = "active" | "overdue" | "paid";
-export type InterestType = "simple" | "compound";
+export type InterestType = "simple" | "compound" | "emi"; // Added "emi"
 export type InterestPeriod = "monthly" | "yearly";
 
 export interface Loan {
@@ -36,4 +36,18 @@ export interface LoanCalc {
   totalRepaid: number;
   outstanding: number;
   principal: number;
+  emiAmount?: number; // Added for EMI tracking
+}
+
+// Added for the genMonthlyBreakdown return type used in the Dashboard
+export interface BreakdownRow {
+  month: number;
+  label: string;
+  monthlyInterest: number;
+  cumulativeInterest: number;
+  totalDue: number;
+  // Added optional fields specifically for the EMI Amortization schedule
+  emiAmount?: number;
+  principalPart?: number;
+  balance?: number;
 }

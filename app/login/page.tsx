@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner"; // <-- Added Sonner
 
 type Mode = "login" | "signup" | "forgot";
 
@@ -10,22 +11,15 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<Mode>("login");
 
   const switchMode = (m: Mode) => {
     setMode(m);
-    setError("");
-    setInfo("");
   };
 
   const handleSubmit = async () => {
-    setError("");
-    setInfo("");
-
-    if (!email.trim()) return setError("Please enter your email");
+    if (!email.trim()) return toast.error("Please enter your email");
 
     // ── Forgot password ──
     if (mode === "forgot") {
@@ -37,14 +31,16 @@ export default function LoginPage() {
         },
       );
       setLoading(false);
-      if (error) return setError(error.message);
-      setInfo("✅ Password reset email sent! Check your inbox.");
+
+      if (error) return toast.error(error.message);
+
+      toast.success("Password reset email sent! Check your inbox.");
       return;
     }
 
-    if (!password) return setError("Please enter your password");
+    if (!password) return toast.error("Please enter your password");
     if (password.length < 6)
-      return setError("Password must be at least 6 characters");
+      return toast.error("Password must be at least 6 characters");
 
     setLoading(true);
 
@@ -58,8 +54,10 @@ export default function LoginPage() {
         },
       });
       setLoading(false);
-      if (error) return setError(error.message);
-      setInfo("✅ Account created! You can now sign in.");
+
+      if (error) return toast.error(error.message);
+
+      toast.success("Account created! You can now sign in.");
       switchMode("login");
       return;
     }
@@ -70,22 +68,25 @@ export default function LoginPage() {
       password,
     });
     setLoading(false);
-    if (error) return setError(error.message);
+
+    if (error) return toast.error(error.message);
+
     if (data.session) {
+      toast.success("Welcome back!");
       router.push("/");
       router.refresh();
     } else {
-      setError("No session returned. Please try again.");
+      toast.error("No session returned. Please try again.");
     }
   };
 
   const handleGoogle = async () => {
-    setError("");
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: { redirectTo: `${window.location.origin}/auth/callback` },
     });
-    if (error) setError(error.message);
+
+    if (error) toast.error(error.message);
   };
 
   return (
@@ -133,7 +134,7 @@ export default function LoginPage() {
               Forgot your password?
             </h2>
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-              Enter your email and we&apos;ll send you a reset link.
+              Enter your email and we will send you a reset link.
             </p>
           </div>
         )}
@@ -172,20 +173,6 @@ export default function LoginPage() {
                 onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
                 className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500"
               />
-            </div>
-          )}
-
-          {/* Error message */}
-          {error && (
-            <div className="text-sm px-3 py-2 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400">
-              {error}
-            </div>
-          )}
-
-          {/* Info message */}
-          {info && (
-            <div className="text-sm px-3 py-2 rounded-lg bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400">
-              {info}
             </div>
           )}
 

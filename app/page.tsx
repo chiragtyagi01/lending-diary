@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
+import {toast} from "sonner";
 
 type SortKey =
   | "date-desc"
@@ -76,7 +77,7 @@ export default function Dashboard() {
   const [repayInputs, setRepayInputs] = useState<Record<string, RepayInput>>(
     {},
   );
-  const [repayError, setRepayError] = useState<Record<string, string>>({});
+  // const [repayError, setRepayError] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<FormState>({
     name: "",
@@ -214,50 +215,100 @@ export default function Dashboard() {
 
   // ── Save loan ──
   const saveLoan = async () => {
-    if (!form.name.trim()) return alert("Enter borrower name");
+    if (!form.name.trim()) return toast.error("Enter borrower name");
     if (!form.amount || parseFloat(form.amount) <= 0)
-      return alert("Enter a valid amount");
-    if (!form.date) return alert("Select a loan date");
+      return toast.error("Enter a valid amount");
+    if (!form.date) return toast.error("Select a loan date");
     if (!form.rate || parseFloat(form.rate) < 0)
-      return alert("Enter a valid interest rate");
+      return toast.error("Enter a valid interest rate");
+
+    // EMI requires a return date to calculate tenure
+    if (form.itype === "emi" && !form.return_date) {
+      return toast.error(
+        "Please select a Return Date. EMI requires an end date to calculate the tenure.",
+      );
+    }
+
     setSaving(true);
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!user) {
+        toast.error("You must be logged in to save a loan.");
+        setSaving(false);
+        return;
+      }
+
+      const payload = {
+        user_id: user.id,
+        name: form.name.trim(),
+        amount: parseFloat(form.amount),
+        date: form.date,
+        return_date: form.return_date || null,
+        rate: parseFloat(form.rate),
+        period: form.period,
+        itype: form.itype,
+        status: form.status,
+        notes: form.notes.trim() || null,
+      };
+
+      let dbError;
+
+      if (editLoan) {
+        const { error } = await supabase
+          .from("loans")
+          .update(payload)
+          .eq("id", editLoan.id);
+        dbError = error;
+      } else {
+        const { error } = await supabase.from("loans").insert(payload);
+        dbError = error;
+      }
+
+      if (dbError) throw dbError; // Pass it to the catch block
+
+      toast.success(
+        editLoan ? "Loan updated successfully" : "Loan added successfully",
+      );
+      setShowModal(false);
+      fetchLoans();
+    } catch (error) {
+      console.error("Supabase Error:", error);
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast.error(`Failed to save: ${message}`);
+    } finally {
+      // This ensures saving state resets even if it errors out
       setSaving(false);
-      return;
     }
-    const payload = {
-      user_id: user.id,
-      name: form.name.trim(),
-      amount: parseFloat(form.amount),
-      date: form.date,
-      return_date: form.return_date || null,
-      rate: parseFloat(form.rate),
-      period: form.period,
-      itype: form.itype,
-      status: form.status,
-      notes: form.notes.trim() || null,
-    };
-    if (editLoan) {
-      await supabase.from("loans").update(payload).eq("id", editLoan.id);
-    } else {
-      await supabase.from("loans").insert(payload);
-    }
-    setSaving(false);
-    setShowModal(false);
-    fetchLoans();
   };
 
   // ── Delete loan ──
   const deleteLoan = async (id: string) => {
-    await supabase.from("repayments").delete().eq("loan_id", id);
-    await supabase.from("loans").delete().eq("id", id);
-    setConfirmDelete(null);
-    fetchLoans();
-  };
+    try {
+      const { error: repError } = await supabase
+        .from("repayments")
+        .delete()
+        .eq("loan_id", id);
+      if (repError) throw repError;
 
+      const { error: loanError } = await supabase
+        .from("loans")
+        .delete()
+        .eq("id", id);
+      if (loanError) throw loanError;
+
+      toast.success("Loan deleted successfully");
+      setConfirmDelete(null);
+      fetchLoans();
+    } catch (error) {
+      console.error("Delete Error:", error);
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast.error(`Failed to delete: ${message}`);
+    }
+  };
   // ── Repayment helpers ──
   const getRI = (id: string): RepayInput =>
     repayInputs[id] ?? {
@@ -276,64 +327,108 @@ export default function Dashboard() {
     const ri = getRI(loan.id);
     const c = calcLoan(loan);
     const amt = parseFloat(ri.amount);
-    const setErr = (msg: string) =>
-      setRepayError((prev) => ({ ...prev, [loan.id]: msg }));
-    if (!amt || amt <= 0) return setErr("Enter a valid amount");
+
+    if (!amt || amt <= 0) return toast.error("Enter a valid amount");
     if (amt > c.outstanding + 0.01)
-      return setErr(`Max allowed: ${fmt(c.outstanding)}`);
-    if (!ri.date) return setErr("Select a date");
+      return toast.error(`Max allowed: ${fmt(c.outstanding)}`);
+    if (!ri.date) return toast.error("Select a date");
     if (new Date(ri.date) > new Date())
-      return setErr("Date cannot be in the future");
+      return toast.error("Date cannot be in the future");
     if (new Date(ri.date) < new Date(loan.date))
-      return setErr("Date cannot be before loan date");
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return;
-    await supabase.from("repayments").insert({
-      loan_id: loan.id,
-      user_id: user.id,
-      amount: Math.round(amt * 100) / 100,
-      date: ri.date,
-      note: ri.note.trim() || null,
-    });
-    const mockRep: Repayment = {
-      id: "",
-      loan_id: loan.id,
-      user_id: user.id,
-      amount: amt,
-      date: ri.date,
-      note: ri.note,
-      created_at: "",
-    };
-    const newC = calcLoan({
-      ...loan,
-      repayments: [...(loan.repayments ?? []), mockRep],
-    });
-    if (newC.outstanding <= 0.005)
-      await supabase.from("loans").update({ status: "paid" }).eq("id", loan.id);
-    setRepayInputs((prev) => ({
-      ...prev,
-      [loan.id]: {
-        amount: "",
-        date: new Date().toISOString().slice(0, 10),
-        note: "",
-      },
-    }));
-    setRepayError((prev) => ({ ...prev, [loan.id]: "" }));
-    await fetchLoans();
-    setOpenPanels((prev) => ({ ...prev, [loan.id]: "repay" }));
+      return toast.error("Date cannot be before loan date");
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!user) {
+        toast.error("You must be logged in.");
+        return;
+      }
+
+      const insertAmt = Math.round(amt * 100) / 100;
+
+      const { error } = await supabase.from("repayments").insert({
+        loan_id: loan.id,
+        user_id: user.id,
+        amount: insertAmt,
+        date: ri.date,
+        note: ri.note.trim() || null,
+      });
+
+      if (error) throw error;
+
+      // Create a mock repayment to check if this pays off the loan
+      const mockRep: Repayment = {
+        id: "",
+        loan_id: loan.id,
+        user_id: user.id,
+        amount: insertAmt,
+        date: ri.date,
+        note: ri.note,
+        created_at: "",
+      };
+
+      const newC = calcLoan({
+        ...loan,
+        repayments: [...(loan.repayments ?? []), mockRep],
+      });
+
+      if (newC.outstanding <= 0.005) {
+        const { error: updateErr } = await supabase
+          .from("loans")
+          .update({ status: "paid" })
+          .eq("id", loan.id);
+        if (updateErr) throw updateErr;
+        toast.success("Loan fully repaid! 🎉");
+      } else {
+        toast.success("Repayment added successfully");
+      }
+
+      // Reset local inputs
+      setRepayInputs((prev) => ({
+        ...prev,
+        [loan.id]: {
+          amount: "",
+          date: new Date().toISOString().slice(0, 10),
+          note: "",
+        },
+      }));
+
+      await fetchLoans();
+      setOpenPanels((prev) => ({ ...prev, [loan.id]: "repay" }));
+    } catch (error) {
+      console.error("Repayment Error:", error);
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast.error(`Failed to add repayment: ${message}`);
+    }
   };
 
   const deleteRepayment = async (loan: Loan, repId: string) => {
-    await supabase.from("repayments").delete().eq("id", repId);
-    if (loan.status === "paid")
-      await supabase
-        .from("loans")
-        .update({ status: "active" })
-        .eq("id", loan.id);
-    await fetchLoans();
-    setOpenPanels((prev) => ({ ...prev, [loan.id]: "repay" }));
+    try {
+      const { error } = await supabase
+        .from("repayments")
+        .delete()
+        .eq("id", repId);
+      if (error) throw error;
+
+      if (loan.status === "paid") {
+        const { error: updateErr } = await supabase
+          .from("loans")
+          .update({ status: "active" })
+          .eq("id", loan.id);
+        if (updateErr) throw updateErr;
+      }
+
+      toast.success("Repayment deleted");
+      await fetchLoans();
+      setOpenPanels((prev) => ({ ...prev, [loan.id]: "repay" }));
+    } catch (error) {
+      console.error("Delete Repayment Error:", error);
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast.error(`Failed to delete repayment: ${message}`);
+    }
   };
 
   const togglePanel = (id: string, panel: "repay" | "breakdown") =>
@@ -814,11 +909,11 @@ export default function Dashboard() {
                             </button>
                           </div>
                         </div>
-                        {repayError[loan.id] && (
+                        {/* {repayError[loan.id] && (
                           <p className="text-xs text-red-500 mt-2">
                             ⚠ {repayError[loan.id]}
                           </p>
-                        )}
+                        )} */}
                       </div>
                     ) : (
                       <div className="bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 text-sm px-4 py-2 rounded-lg flex items-center gap-2">
@@ -834,8 +929,12 @@ export default function Dashboard() {
                   <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
                     <div className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
                       <Table size={14} /> Month-wise Breakdown (
-                      {loan.itype === "compound" ? "Compound" : "Simple"} ·{" "}
-                      {loan.period === "yearly" ? "Yearly" : "Monthly"})
+                      {loan.itype === "emi"
+                        ? "EMI"
+                        : loan.itype === "compound"
+                          ? "Compound"
+                          : "Simple"}{" "}
+                      · {loan.period === "yearly" ? "Yearly" : "Monthly"})
                     </div>
                     {bdRows.length === 0 ? (
                       <p className="text-xs text-gray-400">
@@ -843,47 +942,95 @@ export default function Dashboard() {
                       </p>
                     ) : (
                       <div className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden max-h-56 overflow-y-auto">
-                        <table className="w-full text-xs">
-                          <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800">
-                            <tr className="border-b border-gray-200 dark:border-gray-700">
-                              <th className="text-left px-3 py-2 text-gray-400 font-medium">
-                                #
-                              </th>
-                              <th className="text-left px-3 py-2 text-gray-400 font-medium">
-                                Month
-                              </th>
-                              <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                Monthly Interest
-                              </th>
-                              <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                Total Interest
-                              </th>
-                              <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                Total Due
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {bdRows.map((r) => (
-                              <tr
-                                key={r.month}
-                                className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800"
-                              >
-                                <td className="px-3 py-2">{r.month}</td>
-                                <td className="px-3 py-2">{r.label}</td>
-                                <td className="px-3 py-2 text-right text-amber-600 dark:text-amber-400">
-                                  {fmt(r.monthlyInterest)}
-                                </td>
-                                <td className="px-3 py-2 text-right">
-                                  {fmt(r.cumulativeInterest)}
-                                </td>
-                                <td className="px-3 py-2 text-right font-semibold">
-                                  {fmt(r.totalDue)}
-                                </td>
+                        {loan.itype === "emi" ? (
+                          // ── EMI AMORTIZATION SCHEDULE ──
+                          <table className="w-full text-xs">
+                            <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800">
+                              <tr className="border-b border-gray-200 dark:border-gray-700">
+                                <th className="text-left px-3 py-2 text-gray-400 font-medium">
+                                  Month
+                                </th>
+                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                  EMI
+                                </th>
+                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                  Principal
+                                </th>
+                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                  Interest
+                                </th>
+                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                  Balance
+                                </th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                            </thead>
+                            <tbody>
+                              {bdRows.map((r) => (
+                                <tr
+                                  key={r.month}
+                                  className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800"
+                                >
+                                  <td className="px-3 py-2">{r.label}</td>
+                                  <td className="px-3 py-2 text-right font-medium">
+                                    {fmt(r.emiAmount ?? 0)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right text-blue-600 dark:text-blue-400">
+                                    {fmt(r.principalPart ?? 0)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right text-amber-600 dark:text-amber-400">
+                                    {fmt(r.monthlyInterest)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-semibold">
+                                    {fmt(r.balance ?? 0)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        ) : (
+                          // ── SIMPLE/COMPOUND SCHEDULE ──
+                          <table className="w-full text-xs">
+                            <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800">
+                              <tr className="border-b border-gray-200 dark:border-gray-700">
+                                <th className="text-left px-3 py-2 text-gray-400 font-medium">
+                                  #
+                                </th>
+                                <th className="text-left px-3 py-2 text-gray-400 font-medium">
+                                  Month
+                                </th>
+                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                  Monthly Interest
+                                </th>
+                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                  Total Interest
+                                </th>
+                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                  Total Due
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {bdRows.map((r) => (
+                                <tr
+                                  key={r.month}
+                                  className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800"
+                                >
+                                  <td className="px-3 py-2">{r.month}</td>
+                                  <td className="px-3 py-2">{r.label}</td>
+                                  <td className="px-3 py-2 text-right text-amber-600 dark:text-amber-400">
+                                    {fmt(r.monthlyInterest)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right">
+                                    {fmt(r.cumulativeInterest)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-semibold">
+                                    {fmt(r.totalDue)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
                       </div>
                     )}
                   </div>
@@ -976,6 +1123,7 @@ export default function Dashboard() {
                   opts: [
                     ["simple", "Simple Interest"],
                     ["compound", "Compound Interest"],
+                    ["emi", "EMI (Fixed Installments)"],
                   ] as [string, string][],
                 },
                 {
