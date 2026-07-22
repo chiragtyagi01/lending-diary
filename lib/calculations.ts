@@ -1,22 +1,26 @@
 import { Loan, LoanCalc, BreakdownRow } from "@/types";
 
-// Helper: Safely parse YYYY-MM-DD to local timezone time to prevent off-by-one errors
+// Helper: Safely parse YYYY-MM-DD to local timezone time
 const parseLocal = (dStr: string) => {
   const [y, m, d] = dStr.split("-").map(Number);
   return new Date(y, m - 1, d).getTime();
 };
 
+// Calculates fractional months based on a standard 30-day financial month
 export function monthsBetween(d1: string, d2: string): number {
   const a = parseLocal(d1);
   const b = parseLocal(d2);
   if (b <= a) return 0;
-  return (b - a) / (1000 * 60 * 60 * 24 * 30.437); // Average days per month
+
+  const days = (b - a) / (1000 * 60 * 60 * 24);
+  return days / 30; // Standard 30-day monthly basis
 }
 
 export function calcInterestForMonths(loan: Loan, months: number): number {
   const P = loan.amount;
   const r = loan.rate;
-  const rm = loan.period === "yearly" ? r / 12 : r;
+  const rm = loan.period === "yearly" ? r / 12 : r; // Get monthly rate
+
   if (months <= 0) return 0;
   if (loan.itype === "simple") return P * (rm / 100) * months;
   // Compound
@@ -27,7 +31,7 @@ export function calcLoan(loan: Loan): LoanCalc {
   const todayStr = new Date().toISOString().slice(0, 10);
   const totalRepaid = (loan.repayments ?? []).reduce((s, r) => s + r.amount, 0);
 
-  // ── EMI Dynamic Amortization Logic ──
+  // ── EMI Monthly Amortization (Monthly Reducing Balance) ──
   if (loan.itype === "emi") {
     if (!loan.return_date) {
       return {
@@ -40,56 +44,57 @@ export function calcLoan(loan: Loan): LoanCalc {
       };
     }
 
-    // 1. Calculate Standard EMI based on exact months difference
+    // Standard EMI formula
     const tenureMonths = Math.max(
       1,
       Math.round(monthsBetween(loan.date, loan.return_date)),
     );
-    const r = (loan.period === "yearly" ? loan.rate / 12 : loan.rate) / 100;
+    const rm = (loan.period === "yearly" ? loan.rate / 12 : loan.rate) / 100;
     const P = loan.amount;
 
     const emiAmount =
-      r === 0
+      rm === 0
         ? P / tenureMonths
-        : (P * r * Math.pow(1 + r, tenureMonths)) /
-          (Math.pow(1 + r, tenureMonths) - 1);
+        : (P * rm * Math.pow(1 + rm, tenureMonths)) /
+          (Math.pow(1 + rm, tenureMonths) - 1);
 
-    // 2. True Dynamic Amortization (Reduces principal exactly on repayment dates)
+    // Apply repayments strictly on a month-by-month basis
     let currentBalance = P;
     let accruedInterest = 0;
-    let lastDate = parseLocal(loan.date);
-    const dailyRate = (r * 12) / 365; // Daily interest rate
 
-    // Sort repayments chronologically
-    const reps = [...(loan.repayments ?? [])].sort(
-      (a, b) => parseLocal(a.date) - parseLocal(b.date),
-    );
+    // Calculate total months passed since loan started
+    const monthsPassedToToday = Math.floor(monthsBetween(loan.date, todayStr));
 
-    for (const rep of reps) {
-      const repDate = parseLocal(rep.date);
-      const daysSince = Math.max(0, (repDate - lastDate) / 86400000);
+    for (let m = 1; m <= monthsPassedToToday; m++) {
+      // Add this month's interest to the bucket
+      accruedInterest += currentBalance * rm;
 
-      // Accrue interest for the days between last event and this repayment
-      accruedInterest += currentBalance * dailyRate * daysSince;
+      // Find repayments made during this specific month window
+      const mStart = new Date(parseLocal(loan.date));
+      mStart.setMonth(mStart.getMonth() + (m - 1));
 
-      // Apply repayment: cover accrued interest first, rest goes to principal
-      let toApply = rep.amount;
-      if (toApply > accruedInterest) {
-        toApply -= accruedInterest;
-        accruedInterest = 0;
-        currentBalance = Math.max(0, currentBalance - toApply);
-      } else {
-        accruedInterest -= toApply;
+      const mEnd = new Date(parseLocal(loan.date));
+      mEnd.setMonth(mEnd.getMonth() + m);
+
+      const repsInMonth = (loan.repayments ?? []).filter((rep) => {
+        const repTime = parseLocal(rep.date);
+        return repTime >= mStart.getTime() && repTime < mEnd.getTime();
+      });
+
+      // Apply repayments
+      for (const rep of repsInMonth) {
+        let toApply = rep.amount;
+        // Pay off interest first
+        if (toApply > accruedInterest) {
+          toApply -= accruedInterest;
+          accruedInterest = 0;
+          // Rest goes to principal
+          currentBalance = Math.max(0, currentBalance - toApply);
+        } else {
+          accruedInterest -= toApply;
+        }
       }
-      lastDate = repDate;
     }
-
-    // Add remaining interest up to today
-    const daysToToday = Math.max(
-      0,
-      (parseLocal(todayStr) - lastDate) / 86400000,
-    );
-    accruedInterest += currentBalance * dailyRate * daysToToday;
 
     const outstanding = Math.max(0, currentBalance + accruedInterest);
     const dynamicTotalDue = totalRepaid + outstanding;
@@ -105,14 +110,15 @@ export function calcLoan(loan: Loan): LoanCalc {
     };
   }
 
-  // ── Simple / Compound Logic (Updated to calculate daily) ──
-  const months = monthsBetween(loan.date, todayStr);
+  // ── Simple / Compound Logic (Monthly Basis) ──
+  // Rounds to 2 decimal places to handle things like 1.5 months cleanly
+  const months = Math.round(monthsBetween(loan.date, todayStr) * 100) / 100;
   const interest = calcInterestForMonths(loan, months);
   const totalDue = loan.amount + interest;
   const outstanding = Math.max(0, totalDue - totalRepaid);
 
   return {
-    months: Math.round(months),
+    months,
     interest,
     totalDue,
     totalRepaid,
@@ -123,11 +129,10 @@ export function calcLoan(loan: Loan): LoanCalc {
 
 export function genMonthlyBreakdown(loan: Loan): BreakdownRow[] {
   const today = new Date().toISOString().slice(0, 10);
-  const totalMonths = Math.round(monthsBetween(loan.date, today));
+  const totalMonths = Math.max(1, Math.ceil(monthsBetween(loan.date, today)));
 
   const P = loan.amount;
-  const r = loan.rate;
-  const rm = (loan.period === "yearly" ? r / 12 : r) / 100;
+  const rm = (loan.period === "yearly" ? loan.rate / 12 : loan.rate) / 100;
 
   // ── EMI Schedule Generator ──
   if (loan.itype === "emi") {
@@ -164,7 +169,7 @@ export function genMonthlyBreakdown(loan: Loan): BreakdownRow[] {
         }),
         monthlyInterest: mInt,
         cumulativeInterest,
-        totalDue: 0, // Unused in EMI table
+        totalDue: 0,
         principalPart: mPrin,
         balance,
         emiAmount: emi,
@@ -173,7 +178,6 @@ export function genMonthlyBreakdown(loan: Loan): BreakdownRow[] {
   }
 
   // ── Simple/Compound Schedule Generator ──
-  if (totalMonths === 0) return [];
   return Array.from({ length: Math.min(totalMonths, 60) }, (_, i) => {
     const m = i + 1;
     let mInt = 0;
