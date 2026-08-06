@@ -130,7 +130,7 @@ export function calcLoan(loan: Loan): LoanCalc {
 
 export function genMonthlyBreakdown(loan: Loan): BreakdownRow[] {
   const today = new Date().toISOString().slice(0, 10);
-  const totalMonths = Math.max(1, monthsBetween(loan.date, today));
+  const  totalMonths = Math.max(1, monthsBetween(loan.date, today));
 
   const P = loan.amount;
   const rm = (loan.period === "yearly" ? loan.rate / 12 : loan.rate) / 100;

@@ -30,7 +30,35 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import {toast} from "sonner";
+import { toast } from "sonner";
+import { useDebounce } from "use-debounce";
+
+import {
+  Chart as ChartJS,
+  ArcElement,
+  CategoryScale,
+  LinearScale,
+  BarElement,
+  Title,
+  Tooltip,
+  Legend,
+  ChartOptions,
+} from "chart.js";
+import { Doughnut, Bar } from "react-chartjs-2";
+// Find your lucide-react import and add 'Download'
+import { Calendar, AlertCircle, TrendingUp, Download } from "lucide-react";
+import Image from "next/image";
+
+// Register Chart.js components
+ChartJS.register(
+  ArcElement,
+  CategoryScale,
+  LinearScale,
+  BarElement,
+  Title,
+  Tooltip,
+  Legend,
+);
 
 type SortKey =
   | "date-desc"
@@ -58,6 +86,42 @@ interface RepayInput {
   note: string;
 }
 
+function SkeletonCard() {
+  return (
+    <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-5 animate-pulse">
+      {/* Header Skeleton */}
+      <div className="flex justify-between gap-3 mb-4">
+        <div className="flex-1">
+          <div className="h-5 bg-gray-200 dark:bg-gray-800 rounded w-1/3 mb-2" />
+          <div className="h-3 bg-gray-100 dark:bg-gray-800/60 rounded w-1/4 mb-3" />
+          <div className="flex gap-2">
+            <div className="h-5 bg-blue-100 dark:bg-blue-900/20 rounded-full w-16" />
+            <div className="h-5 bg-gray-100 dark:bg-gray-800/60 rounded-full w-24" />
+          </div>
+        </div>
+        <div className="flex gap-1.5">
+          <div className="w-8 h-8 bg-gray-100 dark:bg-gray-800 rounded-lg" />
+          <div className="w-8 h-8 bg-gray-100 dark:bg-gray-800 rounded-lg" />
+        </div>
+      </div>
+
+      {/* Stats Grid Skeleton */}
+      <div className="grid grid-cols-3 md:grid-cols-6 gap-2 mb-4">
+        {[...Array(6)].map((_, i) => (
+          <div
+            key={i}
+            className="bg-gray-50 dark:bg-gray-800/40 rounded-lg p-2 h-11"
+          />
+        ))}
+      </div>
+
+      {/* Progress Bar Skeleton */}
+      <div className="h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full w-full mb-2" />
+      <div className="h-3 bg-gray-100 dark:bg-gray-800/60 rounded w-1/4" />
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const router = useRouter();
   // ── Stable supabase client ──
@@ -67,6 +131,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   // const [dark, setDark] = useState(false);
   const [search, setSearch] = useState("");
+  const [debouncedSearch] = useDebounce(search, 300);
   const [sort, setSort] = useState<SortKey>("date-desc");
   const [showModal, setShowModal] = useState(false);
   const [editLoan, setEditLoan] = useState<Loan | null>(null);
@@ -155,27 +220,31 @@ export default function Dashboard() {
   );
 
   // ── Filter + sort ──
-  const filtered = loans
-    .filter((l) => l.name.toLowerCase().includes(search.toLowerCase()))
-    .sort((a, b) => {
-      if (sort === "date-desc")
-        return new Date(b.date).getTime() - new Date(a.date).getTime();
-      if (sort === "date-asc")
-        return new Date(a.date).getTime() - new Date(b.date).getTime();
-      if (sort === "amount-desc") return b.amount - a.amount;
-      if (sort === "amount-asc") return a.amount - b.amount;
-      if (sort === "name") return a.name.localeCompare(b.name);
-      if (sort === "status") {
-        const o: Record<string, number> = {
-          overdue: 0,
-          soon: 1,
-          active: 2,
-          paid: 3,
-        };
-        return o[getLoanStatus(a)] - o[getLoanStatus(b)];
-      }
-      return 0;
-    });
+  const filtered = useMemo(() => {
+    return loans
+      .filter((l) =>
+        l.name.toLowerCase().includes(debouncedSearch.toLowerCase()),
+      )
+      .sort((a, b) => {
+        if (sort === "date-desc")
+          return new Date(b.date).getTime() - new Date(a.date).getTime();
+        if (sort === "date-asc")
+          return new Date(a.date).getTime() - new Date(b.date).getTime();
+        if (sort === "amount-desc") return b.amount - a.amount;
+        if (sort === "amount-asc") return a.amount - b.amount;
+        if (sort === "name") return a.name.localeCompare(b.name);
+        if (sort === "status") {
+          const o: Record<string, number> = {
+            overdue: 0,
+            soon: 1,
+            active: 2,
+            paid: 3,
+          };
+          return o[getLoanStatus(a)] - o[getLoanStatus(b)];
+        }
+        return 0;
+      });
+  }, [loans, debouncedSearch, sort]);
 
   // ── Modal helpers ──
   const openAdd = () => {
@@ -437,22 +506,301 @@ export default function Dashboard() {
       [id]: prev[id] === panel ? null : panel,
     }));
 
-  if (loading)
+  // ── 6-Month EMI Projection Data ──
+  const projectionData = useMemo(() => {
+    const labels: string[] = [];
+    const data: number[] = [0, 0, 0, 0, 0, 0];
+    const now = new Date();
+
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+      labels.push(
+        d.toLocaleDateString("en-IN", { month: "short", year: "numeric" }),
+      );
+    }
+
+    loans.forEach((loan) => {
+      if (loan.itype === "emi" && loan.status !== "paid") {
+        const bd = genMonthlyBreakdown(loan);
+        bd.forEach((row) => {
+          const idx = labels.indexOf(row.label);
+          if (idx !== -1 && row.emiAmount) {
+            data[idx] += row.emiAmount;
+          }
+        });
+      }
+    });
+
+    return { labels, data };
+  }, [loans]);
+
+  // ── Chart Configurations (Memoized for Animations) ──
+  const doughnutData = useMemo(
+    () => ({
+      labels: ["Total Principal", "Total Interest Expected"],
+      datasets: [
+        {
+          data: [summary.lent, summary.interest],
+          backgroundColor: ["#3b82f6", "#f59e0b"],
+          borderWidth: 0,
+        },
+      ],
+    }),
+    [summary],
+  );
+
+  const barData = useMemo(
+    () => ({
+      labels: projectionData.labels,
+      datasets: [
+        {
+          label: "Expected EMI Collections (₹)",
+          data: projectionData.data,
+          backgroundColor: "#10b981",
+          borderRadius: 4,
+        },
+      ],
+    }),
+    [projectionData],
+  );
+  const doughnutOptions: ChartOptions<"doughnut"> = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      // ── Switched to specific 'animations' (plural) targeting the circle sweep ──
+      animations: {
+        circumference: {
+          duration: 1500,
+          easing: "easeOutQuart",
+          from: 0, // Forces the circle to draw itself from 0 degrees
+        },
+      },
+      plugins: {
+        legend: {
+          position: "bottom",
+          labels: { color: "#9ca3af", font: { size: 11 } },
+        },
+      },
+    }),
+    [],
+  );
+  const barOptions: ChartOptions<"bar"> = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      // ── Switched to specific 'animations' (plural) ──
+      animations: {
+        y: {
+          duration: 1200,
+          easing: "easeOutQuart",
+          from: 0, // Strictly forces every bar to start at the bottom line
+          delay: (context) => context.dataIndex * 150,
+        },
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { label: (ctx) => fmt(ctx.raw as number) } },
+      },
+      scales: {
+        y: {
+          beginAtZero: true,
+          ticks: { color: "#9ca3af", font: { size: 11 } },
+          grid: { color: "rgba(156, 163, 175, 0.1)" },
+          border: { display: false },
+        },
+        x: {
+          ticks: { color: "#9ca3af", font: { size: 11 } },
+          grid: { display: false },
+          border: { display: false },
+        },
+      },
+    }),
+    [],
+  );
+
+  // 1. Define the shape of the breakdown rows
+  type BreakdownRow = {
+    month: number | string;
+    label: string;
+    monthlyInterest: number;
+    emiAmount?: number;
+    principalPart?: number;
+    balance?: number;
+    cumulativeInterest?: number;
+    totalDue?: number;
+  };
+
+  // 2. Apply the types to the function parameters
+  const handleDownloadCSV = (
+    loan: { name: string; itype: string },
+    breakdown: BreakdownRow[],
+  ) => {
+    const isEMI = loan.itype === "emi";
+
+    // 1. Set the correct headers based on loan type
+    const headers = isEMI
+      ? [
+          "Month",
+          "Date",
+          "EMI Amount (Rs)",
+          "Principal (Rs)",
+          "Interest (Rs)",
+          "Balance (Rs)",
+        ]
+      : [
+          "Month",
+          "Date",
+          "Monthly Interest (Rs)",
+          "Cumulative Interest (Rs)",
+          "Total Due (Rs)",
+        ];
+
+    // 2. Map the breakdown rows to match the headers
+    const rows = breakdown.map((row) => {
+      if (isEMI) {
+        return [
+          row.month,
+          `"${row.label}"`, // Wrapped in quotes to prevent date commas from breaking CSV columns
+          row.emiAmount?.toFixed(2) || 0,
+          row.principalPart?.toFixed(2) || 0,
+          row.monthlyInterest.toFixed(2),
+          row.balance?.toFixed(2) || 0,
+        ];
+      } else {
+        return [
+          row.month,
+          `"${row.label}"`,
+          row.monthlyInterest.toFixed(2),
+          // Added ( ... || 0) to guarantee a number is passed to toFixed()
+          (row.cumulativeInterest || 0).toFixed(2),
+          (row.totalDue || 0).toFixed(2),
+        ];
+      }
+    });
+
+    // 3. Construct the CSV string
+    const csvContent = [
+      headers.join(","),
+      ...rows.map((r) => r.join(",")),
+    ].join("\n");
+
+    // 4. Create a Blob and trigger the download
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+
+    // Create a clean filename like "Chirag_Tyagi_Breakdown.csv"
+    const safeName = loan.name.replace(/[^a-z0-9]/gi, "_").toLowerCase();
+    link.setAttribute("download", `${safeName}_loan_schedule.csv`);
+
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleExportAllLoansCSV = () => {
+    // 1. Define the columns for the master spreadsheet
+    const headers = [
+      "Borrower Name",
+      "Amount (₹)",
+      "Rate (%)",
+      "Loan Date",
+      "Return Date",
+      "Period",
+      "Interest Type",
+      "Status",
+      "Notes",
+    ];
+
+    // 2. Map every loan into a row
+    const rows = loans.map((loan: Loan) => {
+      return [
+        `"${loan.name}"`, // Wrapped in quotes in case they have a comma in their name
+        loan.amount,
+        loan.rate,
+        loan.date,
+        loan.return_date || "-",
+        loan.period,
+        loan.itype,
+        loan.status,
+        `"${(loan.notes || "").replace(/"/g, '""')}"`, // Safely escape notes
+      ];
+    });
+
+    // 3. Construct and trigger the download
+    const csvContent = [
+      headers.join(","),
+      ...rows.map((r) => r.join(",")),
+    ].join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+
+    // Gives the file a clean name with today's date
+    const dateStr = new Date().toISOString().split("T")[0];
+    link.setAttribute("download", `All_Loans_Export_${dateStr}.csv`);
+
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-gray-400 text-lg animate-pulse">
-          Loading your diary…
+      <div className="max-w-4xl mx-auto px-4 py-6">
+        {/* Mock Topbar & Summaries for a smoother transition */}
+        <div className="flex items-center justify-between mb-6 animate-pulse">
+          <div className="h-8 bg-gray-200 dark:bg-gray-800 rounded w-40" />
+          <div className="h-9 bg-gray-200 dark:bg-gray-800 rounded-lg w-28" />
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6 animate-pulse">
+          {[...Array(4)].map((_, i) => (
+            <div
+              key={i}
+              className="h-20 bg-gray-200 dark:bg-gray-800 rounded-xl"
+            />
+          ))}
+        </div>
+        {/* Render 3 Skeleton Cards */}
+        <div className="flex flex-col gap-4">
+          <SkeletonCard />
+          <SkeletonCard />
+          <SkeletonCard />
         </div>
       </div>
     );
+  }
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6">
       {/* Topbar */}
       <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
         <div className="flex items-center gap-2 text-xl font-bold text-blue-600 dark:text-blue-400">
-          <span>📒</span> Lending Diary
+          {/* <span>📒</span> Lending Diary */}
+          <Image
+            src="/lendingdiary_logo_light.svg" // Make sure you have this file, or use the dark one for both!
+            alt="Lending Diary"
+            width={180}
+            height={50}
+            className="block dark:hidden w-auto h-auto"
+            priority // Loads the logo instantly
+          />
+
+          {/* Dark Mode Logo (Hidden by default, visible in dark mode) */}
+
+          <Image
+            src="/lendingdiary_logo_dark.svg"
+            alt="Lending Diary"
+            width={180}
+            height={50}
+            className="hidden dark:block"
+            priority
+          />
         </div>
+        
         <div className="flex items-center gap-2 flex-wrap">
           {/* <button
             onClick={toggleDark}
@@ -471,6 +819,14 @@ export default function Dashboard() {
             className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium"
           >
             <Plus size={16} /> Add Loan
+          </button>
+          <button
+            onClick={handleExportAllLoansCSV}
+            disabled={loans.length === 0} // Disable if there are no loans
+            className="flex items-center gap-2 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-700 dark:text-gray-300 px-4 py-2 rounded-xl text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-800 transition-all disabled:opacity-50"
+          >
+            <Download size={18} />
+            <span className="hidden sm:inline">Export All</span>
           </button>
         </div>
       </div>
@@ -504,10 +860,50 @@ export default function Dashboard() {
             className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4"
           >
             <div className="text-xs text-gray-400 mb-1">{s.label}</div>
-            <div className={`text-xl font-bold ${s.color}`}>{fmt(s.val)}</div>
+            <div className={`text-xl font-bold ${s.color}`}>
+              {/* Replaced static fmt(s.val) with the AnimatedNumber component */}
+              <AnimatedNumber value={s.val} formatter={fmt} />
+            </div>
           </div>
         ))}
       </div>
+
+      {/* ── Data Visualizations ── */}
+      {loans.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+          {/* Doughnut Chart */}
+          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 h-64 flex flex-col">
+            <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
+              📊 Portfolio Split
+            </h3>
+            <div className="flex-1 relative">
+              {/* The key ensures the chart only draws once the total amount is ready */}
+              <Doughnut
+                key={`doughnut-${summary.lent}`}
+                data={doughnutData}
+                options={doughnutOptions}
+              />
+            </div>
+          </div>
+
+          {/* Bar Chart */}
+          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 h-64 md:col-span-2 flex flex-col">
+            <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
+              📈 6-Month EMI Projection
+            </h3>
+            <div className="flex-1 relative">
+              {/* By stringifying the data array as the key, React completely destroys 
+        and rebuilds the canvas the moment the actual data arrives, 
+        forcing Chart.js to play the animation from scratch! */}
+              <Bar
+                key={JSON.stringify(projectionData.data)}
+                data={barData}
+                options={barOptions}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toolbar */}
       <div className="flex gap-3 mb-4 flex-wrap">
@@ -927,14 +1323,26 @@ export default function Dashboard() {
                 {/* Breakdown Panel */}
                 {panel === "breakdown" && (
                   <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
-                    <div className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
-                      <Table size={14} /> Month-wise Breakdown (
-                      {loan.itype === "emi"
-                        ? "EMI"
-                        : loan.itype === "compound"
-                          ? "Compound"
-                          : "Simple"}{" "}
-                      · {loan.period === "yearly" ? "Yearly" : "Monthly"})
+                    <div className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Table size={14} /> Month-wise Breakdown (
+                        {loan.itype === "emi"
+                          ? "EMI"
+                          : loan.itype === "compound"
+                            ? "Compound"
+                            : "Simple"}{" "}
+                        · {loan.period === "yearly" ? "Yearly" : "Monthly"})
+                      </div>
+                      <button
+                        // Changed 'selectedLoan' to 'loan' here:
+                        onClick={() =>
+                          handleDownloadCSV(loan, genMonthlyBreakdown(loan))
+                        }
+                        className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-400 dark:hover:bg-blue-900/40 rounded-lg transition-colors"
+                      >
+                        <Download size={16} />
+                        Export CSV
+                      </button>
                     </div>
                     {bdRows.length === 0 ? (
                       <p className="text-xs text-gray-400">
@@ -1041,144 +1449,167 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Add/Edit Modal */}
+      {/* Add/Edit Drawer */}
       {showModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl">
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="text-lg font-semibold">
-                {editLoan ? "Edit Loan" : "Add Loan"}
-              </h2>
-              <button
-                onClick={() => setShowModal(false)}
-                className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="col-span-2">
-                <label className="text-xs text-gray-500 block mb-1">
-                  Borrower Name *
-                </label>
-                <input
-                  type="text"
-                  value={form.name}
-                  placeholder="Full name"
-                  onChange={(e) => updateForm("name", e.target.value)}
-                  className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
-                />
+        <div className="fixed inset-0 z-50 flex justify-end overflow-hidden">
+          {/* Clickable Backdrop with blur */}
+          <div
+            className="absolute inset-0 bg-black/40 backdrop-blur-sm transition-opacity"
+            onClick={() => setShowModal(false)}
+          />
+
+          {/* Drawer Panel */}
+          <div className="relative w-full max-w-md bg-white dark:bg-gray-900 h-full shadow-2xl flex flex-col border-l border-gray-200 dark:border-gray-800 animate-in slide-in-from-right duration-300">
+            {/* Scrollable content area */}
+            <div className="flex-1 overflow-y-auto p-6">
+              <div className="flex items-center justify-between mb-6">
+                <h2 className="text-xl font-bold text-gray-900 dark:text-white">
+                  {editLoan ? "Edit Loan" : "Add Loan"}
+                </h2>
+                <button
+                  onClick={() => setShowModal(false)}
+                  className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 transition-colors"
+                >
+                  <X size={20} />
+                </button>
               </div>
-              {[
-                {
-                  key: "amount" as const,
-                  label: "Amount (₹) *",
-                  type: "number",
-                  placeholder: "0",
-                },
-                {
-                  key: "date" as const,
-                  label: "Loan Date *",
-                  type: "date",
-                  placeholder: "",
-                },
-                {
-                  key: "return_date" as const,
-                  label: "Return Date",
-                  type: "date",
-                  placeholder: "",
-                },
-                {
-                  key: "rate" as const,
-                  label: "Interest Rate (%) *",
-                  type: "number",
-                  placeholder: "2",
-                },
-              ].map((f) => (
-                <div key={f.key}>
-                  <label className="text-xs text-gray-500 block mb-1">
-                    {f.label}
+
+              <div className="flex flex-col gap-5">
+                <div>
+                  <label className="text-xs font-medium text-gray-500 block mb-1.5">
+                    Borrower Name *
                   </label>
                   <input
-                    type={f.type}
-                    value={form[f.key]}
-                    placeholder={f.placeholder}
-                    onChange={(e) => updateForm(f.key, e.target.value)}
-                    className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
+                    type="text"
+                    value={form.name}
+                    placeholder="Full name"
+                    onChange={(e) => updateForm("name", e.target.value)}
+                    className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500 transition-colors"
                   />
                 </div>
-              ))}
-              {[
-                {
-                  key: "period" as const,
-                  label: "Period",
-                  opts: [
-                    ["monthly", "Monthly"],
-                    ["yearly", "Yearly"],
-                  ] as [string, string][],
-                },
-                {
-                  key: "itype" as const,
-                  label: "Interest Type",
-                  opts: [
-                    ["simple", "Simple Interest"],
-                    ["compound", "Compound Interest"],
-                    ["emi", "EMI (Fixed Installments)"],
-                  ] as [string, string][],
-                },
-                {
-                  key: "status" as const,
-                  label: "Status",
-                  opts: [
-                    ["active", "Active"],
-                    ["overdue", "Overdue"],
-                    ["paid", "Paid in Full"],
-                  ] as [string, string][],
-                },
-              ].map((f) => (
-                <div key={f.key}>
-                  <label className="text-xs text-gray-500 block mb-1">
-                    {f.label}
-                  </label>
-                  <select
-                    value={form[f.key]}
-                    onChange={(e) => updateForm(f.key, e.target.value)}
-                    className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
-                  >
-                    {f.opts.map(([v, l]) => (
-                      <option key={v} value={v}>
-                        {l}
-                      </option>
-                    ))}
-                  </select>
+
+                <div className="grid grid-cols-2 gap-4">
+                  {[
+                    {
+                      key: "amount" as const,
+                      label: "Amount (₹) *",
+                      type: "number",
+                      placeholder: "0",
+                    },
+                    {
+                      key: "rate" as const,
+                      label: "Interest Rate (%) *",
+                      type: "number",
+                      placeholder: "2",
+                    },
+                    {
+                      key: "date" as const,
+                      label: "Loan Date *",
+                      type: "date",
+                      placeholder: "",
+                    },
+                    {
+                      key: "return_date" as const,
+                      label: "Return Date",
+                      type: "date",
+                      placeholder: "",
+                    },
+                  ].map((f) => (
+                    <div key={f.key}>
+                      <label className="text-xs font-medium text-gray-500 block mb-1.5">
+                        {f.label}
+                      </label>
+                      <input
+                        type={f.type}
+                        value={form[f.key]}
+                        placeholder={f.placeholder}
+                        onChange={(e) => updateForm(f.key, e.target.value)}
+                        className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500 transition-colors"
+                      />
+                    </div>
+                  ))}
                 </div>
-              ))}
-              <div className="col-span-2">
-                <label className="text-xs text-gray-500 block mb-1">
-                  Notes
-                </label>
-                <textarea
-                  value={form.notes}
-                  onChange={(e) => updateForm("notes", e.target.value)}
-                  rows={2}
-                  placeholder="Optional notes…"
-                  className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2 outline-none focus:border-blue-500 resize-none"
-                />
+
+                <div className="grid grid-cols-2 gap-4">
+                  {[
+                    {
+                      key: "period" as const,
+                      label: "Period",
+                      opts: [
+                        ["monthly", "Monthly"],
+                        ["yearly", "Yearly"],
+                      ] as [string, string][],
+                    },
+                    {
+                      key: "itype" as const,
+                      label: "Interest Type",
+                      opts: [
+                        ["simple", "Simple Interest"],
+                        ["compound", "Compound Interest"],
+                        ["emi", "EMI (Fixed Installments)"],
+                      ] as [string, string][],
+                    },
+                    {
+                      key: "status" as const,
+                      label: "Status",
+                      opts: [
+                        ["active", "Active"],
+                        ["overdue", "Overdue"],
+                        ["paid", "Paid in Full"],
+                      ] as [string, string][],
+                    },
+                  ].map((f) => (
+                    <div
+                      key={f.key}
+                      className={f.key === "status" ? "col-span-2" : ""}
+                    >
+                      <label className="text-xs font-medium text-gray-500 block mb-1.5">
+                        {f.label}
+                      </label>
+                      <select
+                        value={form[f.key]}
+                        onChange={(e) => updateForm(f.key, e.target.value)}
+                        className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500 transition-colors"
+                      >
+                        {f.opts.map(([v, l]) => (
+                          <option key={v} value={v}>
+                            {l}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-gray-500 block mb-1.5">
+                    Notes
+                  </label>
+                  <textarea
+                    value={form.notes}
+                    onChange={(e) => updateForm("notes", e.target.value)}
+                    rows={3}
+                    placeholder="Optional notes…"
+                    className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500 resize-none transition-colors"
+                  />
+                </div>
               </div>
             </div>
-            <div className="flex justify-end gap-2 mt-5">
+
+            {/* Fixed footer for action buttons */}
+            <div className="p-5 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex justify-end gap-3">
               <button
                 onClick={() => setShowModal(false)}
-                className="px-4 py-2 text-sm rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+                className="px-5 py-2 text-sm font-medium rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
               >
                 Cancel
               </button>
               <button
                 onClick={saveLoan}
                 disabled={saving}
-                className="px-4 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-50"
+                className="px-6 py-2 text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 transition-colors"
               >
-                {saving ? "Saving…" : "Save"}
+                {saving ? "Saving…" : "Save Loan"}
               </button>
             </div>
           </div>
@@ -1213,4 +1644,47 @@ export default function Dashboard() {
       )}
     </div>
   );
+}
+
+interface AnimatedNumberProps {
+  value: number;
+  duration?: number;
+  formatter?: (val: number) => string;
+}
+
+function AnimatedNumber({
+  value,
+  duration = 1200,
+  formatter = (val) => val.toFixed(2),
+}: AnimatedNumberProps) {
+  // ── Removed 'React.' prefix here ──
+  const [displayValue, setDisplayValue] = useState(0);
+
+  // ── Removed 'React.' prefix here ──
+  useEffect(() => {
+    let startTime: number | null = null;
+    let animationFrameId: number;
+
+    const animate = (currentTime: number) => {
+      if (startTime === null) startTime = currentTime;
+      const progress = Math.min((currentTime - startTime) / duration, 1);
+
+      // easeOutQuart formula for a smooth slowdown at the end
+      const easeOut = 1 - Math.pow(1 - progress, 4);
+
+      setDisplayValue(value * easeOut);
+
+      if (progress < 1) {
+        animationFrameId = requestAnimationFrame(animate);
+      } else {
+        setDisplayValue(value); // Snap exactly to the target number
+      }
+    };
+
+    animationFrameId = requestAnimationFrame(animate);
+
+    return () => cancelAnimationFrame(animationFrameId);
+  }, [value, duration]);
+
+  return <>{formatter(displayValue)}</>;
 }
