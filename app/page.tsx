@@ -32,6 +32,7 @@ import {
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { useDebounce } from "use-debounce";
+import { useRef } from "react";
 
 import {
   Chart as ChartJS,
@@ -156,6 +157,56 @@ export default function Dashboard() {
     notes: "",
   });
 
+  // ── Infinite Scroll State ──
+  const ITEMS_PER_LOAD = 3;
+  const [visibleCount, setVisibleCount] = useState(ITEMS_PER_LOAD);
+
+  // ── Fix 1: The React Recommended Way to Reset State ──
+  // Instead of an Effect, we track the previous values and update during the render cycle
+  const [prevSearch, setPrevSearch] = useState(debouncedSearch);
+  const [prevSort, setPrevSort] = useState(sort);
+
+  if (debouncedSearch !== prevSearch || sort !== prevSort) {
+    setPrevSearch(debouncedSearch);
+    setPrevSort(sort);
+    setVisibleCount(ITEMS_PER_LOAD); // Resets safely without triggering the warning!
+  }
+
+  // ── Fix 2: The Callback Ref Observer ──
+  // This guarantees the observer only attaches when the div actually exists on the screen
+  const observer = useRef<IntersectionObserver | null>(null);
+
+  const lastElementRef = useCallback((node: HTMLDivElement | null) => {
+    // If there's an existing observer, disconnect it
+    if (observer.current) observer.current.disconnect();
+
+    // If the tripwire node exists on the screen, attach the observer
+    if (node) {
+      observer.current = new IntersectionObserver(
+        (entries) => {
+          if (entries[0].isIntersecting) {
+            setVisibleCount((prev) => prev + ITEMS_PER_LOAD);
+          }
+        },
+        { rootMargin: "100px" }, // Triggers slightly before they hit the bottom
+      );
+      observer.current.observe(node);
+    }
+  }, []);
+
+  // ── Keyboard Navigation: Close Modals on Escape ──
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (showModal) setShowModal(false);
+        if (confirmDelete) setConfirmDelete(null); // Instantly clears the ID to close the modal
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [showModal, confirmDelete]);
+
   // // ── Theme ──
   // useLayoutEffect(() => {
   //   const saved = localStorage.getItem("ld_dark") === "true";
@@ -245,6 +296,8 @@ export default function Dashboard() {
         return 0;
       });
   }, [loans, debouncedSearch, sort]);
+
+  const visibleLoans = filtered.slice(0, visibleCount);
 
   // ── Modal helpers ──
   const openAdd = () => {
@@ -353,31 +406,34 @@ export default function Dashboard() {
       setSaving(false);
     }
   };
-
   // ── Delete loan ──
   const deleteLoan = async (id: string) => {
-    try {
-      const { error: repError } = await supabase
-        .from("repayments")
-        .delete()
-        .eq("loan_id", id);
-      if (repError) throw repError;
+    // 1. Snapshot the current state just in case we need to roll back
+    const previousLoans = [...loans];
 
-      const { error: loanError } = await supabase
-        .from("loans")
+    // 2. Optimistic Update: Instantly remove it from the UI & close the modal
+    setLoans((currentLoans) => currentLoans.filter((loan) => loan.id !== id));
+    setConfirmDelete(null);
+
+    try {
+      // 3. Perform the background database deletion
+      const { error } = await supabase
+        .from("loans") // Make sure this matches your actual table name!
         .delete()
         .eq("id", id);
-      if (loanError) throw loanError;
 
-      toast.success("Loan deleted successfully");
-      setConfirmDelete(null);
-      fetchLoans();
+      if (error) throw error;
+
+      // If successful, do nothing! The UI is already updated.
     } catch (error) {
-      console.error("Delete Error:", error);
-      const message = error instanceof Error ? error.message : "Unknown error";
-      toast.error(`Failed to delete: ${message}`);
+      console.error("Error deleting loan:", error);
+
+      // 4. Rollback: If the database failed, put the loan back on the screen
+      setLoans(previousLoans);
+      alert("Failed to delete the loan. Please try again.");
     }
   };
+
   // ── Repayment helpers ──
   const getRI = (id: string): RepayInput =>
     repayInputs[id] ?? {
@@ -748,23 +804,103 @@ export default function Dashboard() {
     document.body.removeChild(link);
   };
 
+  // if (loading) {
+  //   return (
+  //     <div className="max-w-4xl mx-auto px-4 py-6">
+  //       {/* Mock Topbar & Summaries for a smoother transition */}
+  //       <div className="flex items-center justify-between mb-6 animate-pulse">
+  //         <div className="h-8 bg-gray-200 dark:bg-gray-800 rounded w-40" />
+  //         <div className="h-9 bg-gray-200 dark:bg-gray-800 rounded-lg w-28" />
+  //       </div>
+  //       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6 animate-pulse">
+  //         {[...Array(4)].map((_, i) => (
+  //           <div
+  //             key={i}
+  //             className="h-20 bg-gray-200 dark:bg-gray-800 rounded-xl"
+  //           />
+  //         ))}
+  //       </div>
+  //       {/* Render 3 Skeleton Cards */}
+  //       <div className="flex flex-col gap-4">
+  //         <SkeletonCard />
+  //         <SkeletonCard />
+  //         <SkeletonCard />
+  //       </div>
+  //     </div>
+  //   );
+  // }
+
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-6">
-        {/* Mock Topbar & Summaries for a smoother transition */}
+        {/* Mock Topbar with 3 Buttons */}
         <div className="flex items-center justify-between mb-6 animate-pulse">
-          <div className="h-8 bg-gray-200 dark:bg-gray-800 rounded w-40" />
-          <div className="h-9 bg-gray-200 dark:bg-gray-800 rounded-lg w-28" />
+          <div className="h-8 bg-gray-200 dark:bg-gray-800 rounded w-32" />
+          <div className="flex gap-3">
+            <div className="h-9 bg-gray-200 dark:bg-gray-800 rounded-lg w-20" />{" "}
+            {/* Sign out */}
+            <div className="h-9 bg-blue-100 dark:bg-blue-900/40 rounded-lg w-28" />{" "}
+            {/* Add Loan */}
+            <div className="h-9 bg-gray-200 dark:bg-gray-800 rounded-lg w-24" />{" "}
+            {/* Export */}
+          </div>
         </div>
+
+        {/* Mock Summaries */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6 animate-pulse">
           {[...Array(4)].map((_, i) => (
             <div
               key={i}
-              className="h-20 bg-gray-200 dark:bg-gray-800 rounded-xl"
+              className="h-24 bg-gray-200 dark:bg-gray-800 rounded-xl"
             />
           ))}
         </div>
-        {/* Render 3 Skeleton Cards */}
+
+        {/* Mock Charts (1/3 Pie Chart, 2/3 Bar Chart) */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+          {/* Pie (Donut) Chart Skeleton */}
+          <div className="lg:col-span-1 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-5 animate-pulse flex flex-col">
+            <div className="h-5 bg-gray-200 dark:bg-gray-800 rounded w-32 mb-8" />
+            <div className="flex-1 flex flex-col items-center justify-center">
+              {/* CSS Donut Shape */}
+              <div className="w-40 h-40 rounded-full border-24 border-gray-100 dark:border-gray-800 mb-6 bg-transparent" />
+              {/* Legend lines */}
+              <div className="flex flex-col gap-2 items-center w-full">
+                <div className="h-3 bg-gray-200 dark:bg-gray-800 rounded w-24" />
+                <div className="h-3 bg-gray-200 dark:bg-gray-800 rounded w-32" />
+              </div>
+            </div>
+          </div>
+
+          {/* Bar Chart Skeleton */}
+          <div className="lg:col-span-2 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-5 animate-pulse flex flex-col">
+            <div className="h-5 bg-gray-200 dark:bg-gray-800 rounded w-48 mb-8" />
+            <div className="flex-1 flex items-end justify-around gap-4 mt-4 h-48">
+              {[80, 60, 95, 50, 75, 90].map((height, i) => (
+                <div
+                  key={i}
+                  className="w-full flex flex-col gap-3 h-full justify-end"
+                >
+                  {/* The bar */}
+                  <div
+                    className="w-full bg-gray-200 dark:bg-gray-800 rounded-t-sm"
+                    style={{ height: `${height}%` }}
+                  />
+                  {/* X-axis date label placeholder */}
+                  <div className="h-2 bg-gray-100 dark:bg-gray-800/60 rounded w-full mx-auto" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Mock Search/Filter Bar */}
+        <div className="flex gap-4 mb-4 animate-pulse">
+          <div className="h-10 bg-gray-200 dark:bg-gray-800 rounded-lg flex-1" />
+          <div className="h-10 bg-gray-200 dark:bg-gray-800 rounded-lg w-32" />
+        </div>
+
+        {/* Render 3 Skeleton Cards (List) */}
         <div className="flex flex-col gap-4">
           <SkeletonCard />
           <SkeletonCard />
@@ -773,13 +909,11 @@ export default function Dashboard() {
       </div>
     );
   }
-
   return (
     <div className="max-w-4xl mx-auto px-4 py-6">
       {/* Topbar */}
       <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
         <div className="flex items-center gap-2 text-xl font-bold text-blue-600 dark:text-blue-400">
-          {/* <span>📒</span> Lending Diary */}
           <Image
             src="/lendingdiary_logo_light.svg" // Make sure you have this file, or use the dark one for both!
             alt="Lending Diary"
@@ -800,7 +934,7 @@ export default function Dashboard() {
             priority
           />
         </div>
-        
+
         <div className="flex items-center gap-2 flex-wrap">
           {/* <button
             onClick={toggleDark}
@@ -810,20 +944,20 @@ export default function Dashboard() {
           </button> */}
           <button
             onClick={signOut}
-            className="text-sm text-gray-500 hover:text-red-500 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800"
+            className="text-sm text-gray-500 hover:text-red-500 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:cursor-pointer *:transition-all"
           >
             Sign out
           </button>
           <button
             onClick={openAdd}
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium"
+            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium hover:cursor-pointer transition-all"
           >
             <Plus size={16} /> Add Loan
           </button>
           <button
             onClick={handleExportAllLoansCSV}
             disabled={loans.length === 0} // Disable if there are no loans
-            className="flex items-center gap-2 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-700 dark:text-gray-300 px-4 py-2 rounded-xl text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-800 transition-all disabled:opacity-50"
+            className="flex items-center gap-2 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-700 dark:text-gray-300 px-4 py-2 rounded-xl text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-800 transition-all disabled:opacity-50 hover:cursor-pointer"
           >
             <Download size={18} />
             <span className="hidden sm:inline">Export All</span>
@@ -831,318 +965,267 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-        {[
-          {
-            label: "Total Lent",
-            val: summary.lent,
-            color: "text-blue-600 dark:text-blue-400",
-          },
-          {
-            label: "Outstanding",
-            val: summary.outstanding,
-            color: "text-red-600 dark:text-red-400",
-          },
-          {
-            label: "Interest Earned",
-            val: summary.interest,
-            color: "text-green-700 dark:text-green-400",
-          },
-          {
-            label: "Total Repaid",
-            val: summary.repaid,
-            color: "text-gray-700 dark:text-gray-300",
-          },
-        ].map((s) => (
-          <div
-            key={s.label}
-            className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4"
-          >
-            <div className="text-xs text-gray-400 mb-1">{s.label}</div>
-            <div className={`text-xl font-bold ${s.color}`}>
-              {/* Replaced static fmt(s.val) with the AnimatedNumber component */}
-              <AnimatedNumber value={s.val} formatter={fmt} />
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* ── Data Visualizations ── */}
-      {loans.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-          {/* Doughnut Chart */}
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 h-64 flex flex-col">
-            <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
-              📊 Portfolio Split
-            </h3>
-            <div className="flex-1 relative">
-              {/* The key ensures the chart only draws once the total amount is ready */}
-              <Doughnut
-                key={`doughnut-${summary.lent}`}
-                data={doughnutData}
-                options={doughnutOptions}
-              />
-            </div>
-          </div>
-
-          {/* Bar Chart */}
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 h-64 md:col-span-2 flex flex-col">
-            <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
-              📈 6-Month EMI Projection
-            </h3>
-            <div className="flex-1 relative">
-              {/* By stringifying the data array as the key, React completely destroys 
-        and rebuilds the canvas the moment the actual data arrives, 
-        forcing Chart.js to play the animation from scratch! */}
-              <Bar
-                key={JSON.stringify(projectionData.data)}
-                data={barData}
-                options={barOptions}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Toolbar */}
-      <div className="flex gap-3 mb-4 flex-wrap">
-        <div className="flex-1 min-w-48 relative">
-          <Search
-            size={15}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
-          />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by name…"
-            className="w-full pl-9 pr-4 py-2 text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg outline-none focus:border-blue-500"
-          />
-        </div>
-        <select
-          value={sort}
-          onChange={(e) => setSort(e.target.value as SortKey)}
-          className="text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
-        >
-          <option value="date-desc">Newest first</option>
-          <option value="date-asc">Oldest first</option>
-          <option value="amount-desc">Amount (high)</option>
-          <option value="amount-asc">Amount (low)</option>
-          <option value="name">Name (A–Z)</option>
-          <option value="status">Status</option>
-        </select>
-      </div>
-
-      {/* Empty state */}
-      {filtered.length === 0 ? (
-        <div className="text-center py-20 text-gray-400">
-          <div className="text-5xl mb-4">📒</div>
-          <p className="text-lg font-medium text-gray-500">
-            {loans.length ? "No results found" : "No loans yet"}
-          </p>
-          <p className="text-sm">
-            {loans.length
-              ? "Try a different search"
-              : 'Click "Add Loan" to get started'}
-          </p>
-        </div>
+      {loans.length === 0 ? (
+        // ── Show this if there are no loans ──
+        <EmptyState onAddLoan={() => setShowModal(true)} />
       ) : (
-        <div className="flex flex-col gap-4">
-          {filtered.map((loan) => {
-            const c = calcLoan(loan);
-            const st = getLoanStatus(loan);
-            const days = daysUntilDue(loan);
-            const pct =
-              c.totalDue > 0
-                ? Math.min(100, Math.round((c.totalRepaid / c.totalDue) * 100))
-                : 0;
-            const panel = openPanels[loan.id] ?? null;
-            const ri = getRI(loan.id);
-            const bdRows = genMonthlyBreakdown(loan);
-            const borderColor =
-              st === "overdue"
-                ? "border-l-red-500"
-                : st === "soon"
-                  ? "border-l-yellow-400"
-                  : "border-l-transparent";
-
-            return (
+        // ── Show this if they have data ──
+        <>
+          {/* Summary cards */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+            {[
+              {
+                label: "Total Lent",
+                val: summary.lent,
+                color: "text-blue-600 dark:text-blue-400",
+              },
+              {
+                label: "Outstanding",
+                val: summary.outstanding,
+                color: "text-red-600 dark:text-red-400",
+              },
+              {
+                label: "Interest Earned",
+                val: summary.interest,
+                color: "text-green-700 dark:text-green-400",
+              },
+              {
+                label: "Total Repaid",
+                val: summary.repaid,
+                color: "text-gray-700 dark:text-gray-300",
+              },
+            ].map((s) => (
               <div
-                key={loan.id}
-                className={`bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 border-l-4 ${borderColor} rounded-xl p-5`}
+                key={s.label}
+                className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4"
               >
-                {/* Card header */}
-                <div className="flex justify-between gap-3 mb-3">
-                  <div>
-                    <div className="text-lg font-semibold">{loan.name}</div>
-                    <div className="text-xs text-gray-400 mt-0.5">
-                      Loaned: {loan.date}
-                      {loan.return_date ? ` · Due: ${loan.return_date}` : ""}
-                    </div>
-                    <div className="flex items-center gap-2 mt-2 flex-wrap">
-                      {st === "overdue" && (
-                        <span className="flex items-center gap-1 text-xs font-semibold bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-400 px-2 py-0.5 rounded-full">
-                          <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse inline-block" />
-                          Overdue
-                        </span>
-                      )}
-                      {st === "paid" && (
-                        <span className="flex items-center gap-1 text-xs font-semibold bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400 px-2 py-0.5 rounded-full">
-                          <Check size={11} />
-                          Paid in Full
-                        </span>
-                      )}
-                      {st === "soon" && (
-                        <span className="flex items-center gap-1 text-xs font-semibold bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-400 px-2 py-0.5 rounded-full">
-                          <span className="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse inline-block" />
-                          Due Soon
-                        </span>
-                      )}
-                      {st === "active" && (
-                        <span className="flex items-center gap-1 text-xs font-semibold bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400 px-2 py-0.5 rounded-full">
-                          Active
-                        </span>
-                      )}
-                      {st === "overdue" && days !== null && (
-                        <span className="flex items-center gap-1 text-xs bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 px-2 py-0.5 rounded-full">
-                          <AlertTriangle size={11} />
-                          {Math.abs(days)} day{Math.abs(days) !== 1 ? "s" : ""}{" "}
-                          overdue
-                        </span>
-                      )}
-                      {st === "soon" && days !== null && (
-                        <span className="flex items-center gap-1 text-xs bg-yellow-100 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400 px-2 py-0.5 rounded-full">
-                          <Clock size={11} />
-                          {days === 0
-                            ? "Due today"
-                            : `Due in ${days} day${days !== 1 ? "s" : ""}`}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex gap-1.5 items-center justify-end">
-                    <button
-                      onClick={() => togglePanel(loan.id, "repay")}
-                      title="Repayments"
-                      className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
-                    >
-                      <History size={20} />
-                    </button>
-                    <button
-                      onClick={() => togglePanel(loan.id, "breakdown")}
-                      title="Breakdown"
-                      className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
-                    >
-                      <Table size={20} />
-                    </button>
-                    <button
-                      onClick={() => openEdit(loan)}
-                      title="Edit"
-                      className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
-                    >
-                      <Pencil size={20} />
-                    </button>
-                    <button
-                      onClick={() => setConfirmDelete(loan.id)}
-                      title="Delete"
-                      className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-red-100 dark:hover:bg-red-900/30 text-gray-500 hover:text-red-500"
-                    >
-                      <Trash2 size={20} />
-                    </button>
-                  </div>
+                <div className="text-xs text-gray-400 mb-1">{s.label}</div>
+                <div className={`text-xl font-bold ${s.color}`}>
+                  {/* Replaced static fmt(s.val) with the AnimatedNumber component */}
+                  <AnimatedNumber value={s.val} formatter={fmt} />
                 </div>
+              </div>
+            ))}
+          </div>
 
-                {/* Stats grid */}
-                <div className="grid grid-cols-3 md:grid-cols-6 gap-2 mb-3">
-                  {(
-                    [
-                      {
-                        l: "Principal",
-                        v: fmt(c.principal),
-                        c: "text-blue-600 dark:text-blue-400",
-                      },
-                      {
-                        l: `Rate/${loan.period === "yearly" ? "yr" : "mo"} (${loan.itype === "compound" ? "CI" : "SI"})`,
-                        v: `${loan.rate}%`,
-                        c: "",
-                      },
-                      {
-                        l: "Interest",
-                        v: fmt(c.interest),
-                        c: "text-amber-600 dark:text-amber-400",
-                      },
-                      { l: "Total Due", v: fmt(c.totalDue), c: "" },
-                      {
-                        l: "Repaid",
-                        v: fmt(c.totalRepaid),
-                        c: "text-green-600 dark:text-green-400",
-                      },
-                      {
-                        l: "Outstanding",
-                        v: fmt(c.outstanding),
-                        c: "text-red-600 dark:text-red-400",
-                      },
-                    ] as const
-                  ).map((s) => (
-                    <div
-                      key={s.l}
-                      className="bg-gray-50 dark:bg-gray-800 rounded-lg p-2"
-                    >
-                      <div className="text-xs text-gray-400 mb-0.5 leading-tight">
-                        {s.l}
-                      </div>
-                      <div className={`text-sm font-semibold ${s.c}`}>
-                        {s.v}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Progress bar */}
-                <div className="h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden mb-1">
-                  <div
-                    className="h-full bg-green-500 rounded-full transition-all duration-500"
-                    style={{ width: `${pct}%` }}
+          {/* ── Data Visualizations ── */}
+          {loans.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+              {/* Doughnut Chart */}
+              <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 h-64 flex flex-col">
+                <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
+                  📊 Portfolio Split
+                </h3>
+                <div className="flex-1 relative">
+                  {/* The key ensures the chart only draws once the total amount is ready */}
+                  <Doughnut
+                    key={`doughnut-${summary.lent}`}
+                    data={doughnutData}
+                    options={doughnutOptions}
                   />
                 </div>
-                <div className="text-xs text-gray-400 mb-1">
-                  {pct}% repaid · {c.months} month{c.months !== 1 ? "s" : ""}{" "}
-                  elapsed
-                </div>
-                {loan.notes && (
-                  <div className="text-xs text-gray-500 italic mt-1">
-                    {loan.notes}
-                  </div>
-                )}
+              </div>
 
-                {/* Repayment Panel */}
-                {panel === "repay" && (
-                  <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
-                    <div className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
-                      <History size={14} /> Repayment History
+              {/* Bar Chart */}
+              <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 h-64 md:col-span-2 flex flex-col">
+                <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
+                  📈 6-Month EMI Projection
+                </h3>
+                <div className="flex-1 relative">
+                  {/* By stringifying the data array as the key, React completely destroys 
+        and rebuilds the canvas the moment the actual data arrives, 
+        forcing Chart.js to play the animation from scratch! */}
+                  <Bar
+                    key={JSON.stringify(projectionData.data)}
+                    data={barData}
+                    options={barOptions}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Toolbar */}
+          <div className="flex gap-3 mb-4 flex-wrap">
+            <div className="flex-1 min-w-48 relative">
+              <Search
+                size={15}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+              />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by name…"
+                className="w-full pl-9 pr-4 py-2 text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg outline-none focus:border-blue-500"
+              />
+            </div>
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as SortKey)}
+              className="text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg px-3 py-2 outline-none focus:border-blue-500 hover:cursor-pointer"
+            >
+              <option value="date-desc">Newest first</option>
+              <option value="date-asc">Oldest first</option>
+              <option value="amount-desc">Amount (high)</option>
+              <option value="amount-asc">Amount (low)</option>
+              <option value="name">Name (A-Z)</option>
+              <option value="status">Status</option>
+            </select>
+          </div>
+
+          {/* Empty state */}
+          {filtered.length === 0 ? (
+            <div className="text-center py-20 text-gray-400">
+              <div className="text-5xl mb-4">📒</div>
+              <p className="text-lg font-medium text-gray-500">
+                {loans.length ? "No results found" : "No loans yet"}
+              </p>
+              <p className="text-sm">
+                {loans.length
+                  ? "Try a different search"
+                  : 'Click "Add Loan" to get started'}
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-4">
+              {visibleLoans.map((loan) => {
+                const c = calcLoan(loan);
+                const st = getLoanStatus(loan);
+                const days = daysUntilDue(loan);
+                const pct =
+                  c.totalDue > 0
+                    ? Math.min(
+                        100,
+                        Math.round((c.totalRepaid / c.totalDue) * 100),
+                      )
+                    : 0;
+                const panel = openPanels[loan.id] ?? null;
+                const ri = getRI(loan.id);
+                const bdRows = genMonthlyBreakdown(loan);
+                const borderColor =
+                  st === "overdue"
+                    ? "border-l-red-500"
+                    : st === "soon"
+                      ? "border-l-yellow-400"
+                      : "border-l-transparent";
+
+                return (
+                  <div
+                    key={loan.id}
+                    className={`bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 border-l-4 ${borderColor} rounded-xl p-5`}
+                  >
+                    {/* Card header */}
+                    <div className="flex justify-between gap-3 mb-3">
+                      <div>
+                        <div className="text-lg font-semibold">{loan.name}</div>
+                        <div className="text-xs text-gray-400 mt-0.5">
+                          Loaned: {loan.date}
+                          {loan.return_date
+                            ? ` · Due: ${loan.return_date}`
+                            : ""}
+                        </div>
+                        <div className="flex items-center gap-2 mt-2 flex-wrap">
+                          {st === "overdue" && (
+                            <span className="flex items-center gap-1 text-xs font-semibold bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-400 px-2 py-0.5 rounded-full">
+                              <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse inline-block" />
+                              Overdue
+                            </span>
+                          )}
+                          {st === "paid" && (
+                            <span className="flex items-center gap-1 text-xs font-semibold bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400 px-2 py-0.5 rounded-full">
+                              <Check size={11} />
+                              Paid in Full
+                            </span>
+                          )}
+                          {st === "soon" && (
+                            <span className="flex items-center gap-1 text-xs font-semibold bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-400 px-2 py-0.5 rounded-full">
+                              <span className="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse inline-block" />
+                              Due Soon
+                            </span>
+                          )}
+                          {st === "active" && (
+                            <span className="flex items-center gap-1 text-xs font-semibold bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400 px-2 py-0.5 rounded-full">
+                              Active
+                            </span>
+                          )}
+                          {st === "overdue" && days !== null && (
+                            <span className="flex items-center gap-1 text-xs bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 px-2 py-0.5 rounded-full">
+                              <AlertTriangle size={11} />
+                              {Math.abs(days)} day
+                              {Math.abs(days) !== 1 ? "s" : ""} overdue
+                            </span>
+                          )}
+                          {st === "soon" && days !== null && (
+                            <span className="flex items-center gap-1 text-xs bg-yellow-100 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400 px-2 py-0.5 rounded-full">
+                              <Clock size={11} />
+                              {days === 0
+                                ? "Due today"
+                                : `Due in ${days} day${days !== 1 ? "s" : ""}`}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex gap-1.5 items-center justify-end">
+                        <button
+                          onClick={() => togglePanel(loan.id, "repay")}
+                          title="Repayments"
+                          className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
+                        >
+                          <History size={20} />
+                        </button>
+                        <button
+                          onClick={() => togglePanel(loan.id, "breakdown")}
+                          title="Breakdown"
+                          className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
+                        >
+                          <Table size={20} />
+                        </button>
+                        <button
+                          onClick={() => openEdit(loan)}
+                          title="Edit"
+                          className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500"
+                        >
+                          <Pencil size={20} />
+                        </button>
+                        <button
+                          onClick={() => setConfirmDelete(loan.id)}
+                          title="Delete"
+                          className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-red-100 dark:hover:bg-red-900/30 text-gray-500 hover:text-red-500"
+                        >
+                          <Trash2 size={20} />
+                        </button>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+
+                    {/* Stats grid */}
+                    <div className="grid grid-cols-3 md:grid-cols-6 gap-2 mb-3">
                       {(
                         [
                           {
-                            l: "Total Repaid",
+                            l: "Principal",
+                            v: fmt(c.principal),
+                            c: "text-blue-600 dark:text-blue-400",
+                          },
+                          {
+                            l: `Rate/${loan.period === "yearly" ? "yr" : "mo"} (${loan.itype === "compound" ? "CI" : "SI"})`,
+                            v: `${loan.rate}%`,
+                            c: "",
+                          },
+                          {
+                            l: "Interest",
+                            v: fmt(c.interest),
+                            c: "text-amber-600 dark:text-amber-400",
+                          },
+                          { l: "Total Due", v: fmt(c.totalDue), c: "" },
+                          {
+                            l: "Repaid",
                             v: fmt(c.totalRepaid),
-                            c: "text-green-600",
+                            c: "text-green-600 dark:text-green-400",
                           },
                           {
-                            l: "Interest Covered",
-                            v: fmt(Math.min(c.interest, c.totalRepaid)),
-                            c: "text-amber-600",
-                          },
-                          {
-                            l: "Principal Covered",
-                            v: fmt(Math.max(0, c.totalRepaid - c.interest)),
-                            c: "text-blue-600",
-                          },
-                          {
-                            l: "Still Outstanding",
+                            l: "Outstanding",
                             v: fmt(c.outstanding),
-                            c: "text-red-600",
+                            c: "text-red-600 dark:text-red-400",
                           },
                         ] as const
                       ).map((s) => (
@@ -1150,7 +1233,7 @@ export default function Dashboard() {
                           key={s.l}
                           className="bg-gray-50 dark:bg-gray-800 rounded-lg p-2"
                         >
-                          <div className="text-xs text-gray-400 mb-0.5">
+                          <div className="text-xs text-gray-400 mb-0.5 leading-tight">
                             {s.l}
                           </div>
                           <div className={`text-sm font-semibold ${s.c}`}>
@@ -1159,294 +1242,371 @@ export default function Dashboard() {
                         </div>
                       ))}
                     </div>
-                    <div className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden mb-3">
-                      <table className="w-full text-sm">
-                        <thead>
-                          <tr className="border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
-                            <th className="text-left px-3 py-2 text-xs text-gray-400 font-medium">
-                              Date
-                            </th>
-                            <th className="text-left px-3 py-2 text-xs text-gray-400 font-medium">
-                              Note
-                            </th>
-                            <th className="text-left px-3 py-2 text-xs text-gray-400 font-medium">
-                              Type
-                            </th>
-                            <th className="text-right px-3 py-2 text-xs text-gray-400 font-medium">
-                              Amount
-                            </th>
-                            <th className="px-2 py-2" />
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(loan.repayments ?? []).length === 0 ? (
-                            <tr>
-                              <td
-                                colSpan={5}
-                                className="text-center py-4 text-gray-400 text-xs"
-                              >
-                                No repayments yet
-                              </td>
-                            </tr>
-                          ) : (
-                            (loan.repayments ?? []).map((r, i) => {
-                              let iBefore = 0;
-                              for (let j = 0; j < i; j++)
-                                iBefore += (loan.repayments ?? [])[j].amount;
-                              const iLeft = Math.max(0, c.interest - iBefore);
-                              const iPaid = Math.min(r.amount, iLeft);
-                              const pPaid = r.amount - iPaid;
-                              const type =
-                                iPaid > 0 && pPaid > 0
-                                  ? "P+I"
-                                  : iPaid > 0
-                                    ? "Interest"
-                                    : "Principal";
-                              const tc =
-                                iPaid > 0 && pPaid > 0
-                                  ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400"
-                                  : iPaid > 0
-                                    ? "bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400"
-                                    : "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400";
-                              return (
-                                <tr
-                                  key={r.id}
-                                  className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800/50"
-                                >
-                                  <td className="px-3 py-2 text-xs">
-                                    {r.date}
-                                  </td>
-                                  <td className="px-3 py-2 text-xs text-gray-400">
-                                    {r.note || "—"}
-                                  </td>
-                                  <td className="px-3 py-2">
-                                    <span
-                                      className={`text-xs px-2 py-0.5 rounded-full font-medium ${tc}`}
-                                    >
-                                      {type}
-                                    </span>
-                                  </td>
-                                  <td className="px-3 py-2 text-right text-xs font-semibold text-green-600 dark:text-green-400">
-                                    {fmt(r.amount)}
-                                  </td>
-                                  <td className="px-2 py-2 text-center">
-                                    <button
-                                      onClick={() =>
-                                        deleteRepayment(loan, r.id)
-                                      }
-                                      className="text-gray-300 hover:text-red-500 p-0.5 rounded"
-                                    >
-                                      <X size={13} />
-                                    </button>
+
+                    {/* Progress bar */}
+                    <div className="h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden mb-1">
+                      <div
+                        className="h-full bg-green-500 rounded-full transition-all duration-500"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="text-xs text-gray-400 mb-1">
+                      {pct}% repaid · {c.months} month
+                      {c.months !== 1 ? "s" : ""} elapsed
+                    </div>
+                    {loan.notes && (
+                      <div className="text-xs text-gray-500 italic mt-1">
+                        {loan.notes}
+                      </div>
+                    )}
+
+                    {/* Repayment Panel */}
+                    {panel === "repay" && (
+                      <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
+                        <div className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center gap-2">
+                          <History size={14} /> Repayment History
+                        </div>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+                          {(
+                            [
+                              {
+                                l: "Total Repaid",
+                                v: fmt(c.totalRepaid),
+                                c: "text-green-600",
+                              },
+                              {
+                                l: "Interest Covered",
+                                v: fmt(Math.min(c.interest, c.totalRepaid)),
+                                c: "text-amber-600",
+                              },
+                              {
+                                l: "Principal Covered",
+                                v: fmt(Math.max(0, c.totalRepaid - c.interest)),
+                                c: "text-blue-600",
+                              },
+                              {
+                                l: "Still Outstanding",
+                                v: fmt(c.outstanding),
+                                c: "text-red-600",
+                              },
+                            ] as const
+                          ).map((s) => (
+                            <div
+                              key={s.l}
+                              className="bg-gray-50 dark:bg-gray-800 rounded-lg p-2"
+                            >
+                              <div className="text-xs text-gray-400 mb-0.5">
+                                {s.l}
+                              </div>
+                              <div className={`text-sm font-semibold ${s.c}`}>
+                                {s.v}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden mb-3">
+                          <table className="w-full text-sm">
+                            <thead>
+                              <tr className="border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+                                <th className="text-left px-3 py-2 text-xs text-gray-400 font-medium">
+                                  Date
+                                </th>
+                                <th className="text-left px-3 py-2 text-xs text-gray-400 font-medium">
+                                  Note
+                                </th>
+                                <th className="text-left px-3 py-2 text-xs text-gray-400 font-medium">
+                                  Type
+                                </th>
+                                <th className="text-right px-3 py-2 text-xs text-gray-400 font-medium">
+                                  Amount
+                                </th>
+                                <th className="px-2 py-2" />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(loan.repayments ?? []).length === 0 ? (
+                                <tr>
+                                  <td
+                                    colSpan={5}
+                                    className="text-center py-4 text-gray-400 text-xs"
+                                  >
+                                    No repayments yet
                                   </td>
                                 </tr>
-                              );
-                            })
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                    {c.outstanding > 0 ? (
-                      <div className="bg-gray-50 dark:bg-gray-800 rounded-lg p-3">
-                        <div className="text-xs font-medium text-gray-500 mb-2">
-                          Record New Repayment
+                              ) : (
+                                (loan.repayments ?? []).map((r, i) => {
+                                  let iBefore = 0;
+                                  for (let j = 0; j < i; j++)
+                                    iBefore += (loan.repayments ?? [])[j]
+                                      .amount;
+                                  const iLeft = Math.max(
+                                    0,
+                                    c.interest - iBefore,
+                                  );
+                                  const iPaid = Math.min(r.amount, iLeft);
+                                  const pPaid = r.amount - iPaid;
+                                  const type =
+                                    iPaid > 0 && pPaid > 0
+                                      ? "P+I"
+                                      : iPaid > 0
+                                        ? "Interest"
+                                        : "Principal";
+                                  const tc =
+                                    iPaid > 0 && pPaid > 0
+                                      ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400"
+                                      : iPaid > 0
+                                        ? "bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400"
+                                        : "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400";
+                                  return (
+                                    <tr
+                                      key={r.id}
+                                      className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800/50"
+                                    >
+                                      <td className="px-3 py-2 text-xs">
+                                        {r.date}
+                                      </td>
+                                      <td className="px-3 py-2 text-xs text-gray-400">
+                                        {r.note || "—"}
+                                      </td>
+                                      <td className="px-3 py-2">
+                                        <span
+                                          className={`text-xs px-2 py-0.5 rounded-full font-medium ${tc}`}
+                                        >
+                                          {type}
+                                        </span>
+                                      </td>
+                                      <td className="px-3 py-2 text-right text-xs font-semibold text-green-600 dark:text-green-400">
+                                        {fmt(r.amount)}
+                                      </td>
+                                      <td className="px-2 py-2 text-center">
+                                        <button
+                                          onClick={() =>
+                                            deleteRepayment(loan, r.id)
+                                          }
+                                          className="text-gray-300 hover:text-red-500 p-0.5 rounded"
+                                        >
+                                          <X size={13} />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
                         </div>
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                          <div>
-                            <label className="text-xs text-gray-400 block mb-1">
-                              Amount (max {fmt(c.outstanding)})
-                            </label>
-                            <input
-                              type="number"
-                              value={ri.amount}
-                              min={0}
-                              max={c.outstanding}
-                              onChange={(e) =>
-                                updateRI(loan.id, "amount", e.target.value)
-                              }
-                              className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg px-3 py-1.5 outline-none focus:border-blue-500"
-                              placeholder="0"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-xs text-gray-400 block mb-1">
-                              Date
-                            </label>
-                            <input
-                              type="date"
-                              value={ri.date}
-                              max={new Date().toISOString().slice(0, 10)}
-                              onChange={(e) =>
-                                updateRI(loan.id, "date", e.target.value)
-                              }
-                              className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg px-3 py-1.5 outline-none focus:border-blue-500"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-xs text-gray-400 block mb-1">
-                              Note (optional)
-                            </label>
-                            <input
-                              type="text"
-                              value={ri.note}
-                              onChange={(e) =>
-                                updateRI(loan.id, "note", e.target.value)
-                              }
-                              className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg px-3 py-1.5 outline-none focus:border-blue-500"
-                              placeholder="e.g. Cash, UPI"
-                            />
-                          </div>
-                          <div className="flex items-end">
-                            <button
-                              onClick={() => addRepayment(loan)}
-                              className="w-full flex items-center justify-center gap-1 bg-green-600 hover:bg-green-700 text-white text-sm font-medium px-3 py-1.5 rounded-lg"
-                            >
-                              <Plus size={14} /> Add
-                            </button>
-                          </div>
-                        </div>
-                        {/* {repayError[loan.id] && (
+                        {c.outstanding > 0 ? (
+                          <div className="bg-gray-50 dark:bg-gray-800 rounded-lg p-3">
+                            <div className="text-xs font-medium text-gray-500 mb-2">
+                              Record New Repayment
+                            </div>
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                              <div>
+                                <label className="text-xs text-gray-400 block mb-1">
+                                  Amount (max {fmt(c.outstanding)})
+                                </label>
+                                <input
+                                  type="number"
+                                  value={ri.amount}
+                                  min={0}
+                                  max={c.outstanding}
+                                  onChange={(e) =>
+                                    updateRI(loan.id, "amount", e.target.value)
+                                  }
+                                  className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg px-3 py-1.5 outline-none focus:border-blue-500"
+                                  placeholder="0"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-xs text-gray-400 block mb-1">
+                                  Date
+                                </label>
+                                <input
+                                  type="date"
+                                  value={ri.date}
+                                  max={new Date().toISOString().slice(0, 10)}
+                                  onChange={(e) =>
+                                    updateRI(loan.id, "date", e.target.value)
+                                  }
+                                  className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg px-3 py-1.5 outline-none focus:border-blue-500"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-xs text-gray-400 block mb-1">
+                                  Note (optional)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={ri.note}
+                                  onChange={(e) =>
+                                    updateRI(loan.id, "note", e.target.value)
+                                  }
+                                  className="w-full text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg px-3 py-1.5 outline-none focus:border-blue-500"
+                                  placeholder="e.g. Cash, UPI"
+                                />
+                              </div>
+                              <div className="flex items-end">
+                                <button
+                                  onClick={() => addRepayment(loan)}
+                                  className="w-full flex items-center justify-center gap-1 bg-green-600 hover:bg-green-700 text-white text-sm font-medium px-3 py-1.5 rounded-lg"
+                                >
+                                  <Plus size={14} /> Add
+                                </button>
+                              </div>
+                            </div>
+                            {/* {repayError[loan.id] && (
                           <p className="text-xs text-red-500 mt-2">
                             ⚠ {repayError[loan.id]}
                           </p>
                         )} */}
-                      </div>
-                    ) : (
-                      <div className="bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 text-sm px-4 py-2 rounded-lg flex items-center gap-2">
-                        <Check size={14} /> Fully repaid — no further payments
-                        needed
+                          </div>
+                        ) : (
+                          <div className="bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 text-sm px-4 py-2 rounded-lg flex items-center gap-2">
+                            <Check size={14} /> Fully repaid — no further
+                            payments needed
+                          </div>
+                        )}
                       </div>
                     )}
-                  </div>
-                )}
 
-                {/* Breakdown Panel */}
-                {panel === "breakdown" && (
-                  <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
-                    <div className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Table size={14} /> Month-wise Breakdown (
-                        {loan.itype === "emi"
-                          ? "EMI"
-                          : loan.itype === "compound"
-                            ? "Compound"
-                            : "Simple"}{" "}
-                        · {loan.period === "yearly" ? "Yearly" : "Monthly"})
-                      </div>
-                      <button
-                        // Changed 'selectedLoan' to 'loan' here:
-                        onClick={() =>
-                          handleDownloadCSV(loan, genMonthlyBreakdown(loan))
-                        }
-                        className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-400 dark:hover:bg-blue-900/40 rounded-lg transition-colors"
-                      >
-                        <Download size={16} />
-                        Export CSV
-                      </button>
-                    </div>
-                    {bdRows.length === 0 ? (
-                      <p className="text-xs text-gray-400">
-                        Loan just started — check back next month.
-                      </p>
-                    ) : (
-                      <div className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden max-h-56 overflow-y-auto">
-                        {loan.itype === "emi" ? (
-                          // ── EMI AMORTIZATION SCHEDULE ──
-                          <table className="w-full text-xs">
-                            <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800">
-                              <tr className="border-b border-gray-200 dark:border-gray-700">
-                                <th className="text-left px-3 py-2 text-gray-400 font-medium">
-                                  Month
-                                </th>
-                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                  EMI
-                                </th>
-                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                  Principal
-                                </th>
-                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                  Interest
-                                </th>
-                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                  Balance
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {bdRows.map((r) => (
-                                <tr
-                                  key={r.month}
-                                  className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800"
-                                >
-                                  <td className="px-3 py-2">{r.label}</td>
-                                  <td className="px-3 py-2 text-right font-medium">
-                                    {fmt(r.emiAmount ?? 0)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right text-blue-600 dark:text-blue-400">
-                                    {fmt(r.principalPart ?? 0)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right text-amber-600 dark:text-amber-400">
-                                    {fmt(r.monthlyInterest)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-semibold">
-                                    {fmt(r.balance ?? 0)}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                    {/* Breakdown Panel */}
+                    {panel === "breakdown" && (
+                      <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
+                        <div className="text-sm font-semibold text-gray-600 dark:text-gray-400 mb-3 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Table size={14} /> Month-wise Breakdown (
+                            {loan.itype === "emi"
+                              ? "EMI"
+                              : loan.itype === "compound"
+                                ? "Compound"
+                                : "Simple"}{" "}
+                            · {loan.period === "yearly" ? "Yearly" : "Monthly"})
+                          </div>
+                          <button
+                            // Changed 'selectedLoan' to 'loan' here:
+                            onClick={() =>
+                              handleDownloadCSV(loan, genMonthlyBreakdown(loan))
+                            }
+                            className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-400 dark:hover:bg-blue-900/40 rounded-lg transition-colors"
+                          >
+                            <Download size={16} />
+                            Export CSV
+                          </button>
+                        </div>
+                        {bdRows.length === 0 ? (
+                          <p className="text-xs text-gray-400">
+                            Loan just started — check back next month.
+                          </p>
                         ) : (
-                          // ── SIMPLE/COMPOUND SCHEDULE ──
-                          <table className="w-full text-xs">
-                            <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800">
-                              <tr className="border-b border-gray-200 dark:border-gray-700">
-                                <th className="text-left px-3 py-2 text-gray-400 font-medium">
-                                  #
-                                </th>
-                                <th className="text-left px-3 py-2 text-gray-400 font-medium">
-                                  Month
-                                </th>
-                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                  Monthly Interest
-                                </th>
-                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                  Total Interest
-                                </th>
-                                <th className="text-right px-3 py-2 text-gray-400 font-medium">
-                                  Total Due
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {bdRows.map((r) => (
-                                <tr
-                                  key={r.month}
-                                  className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800"
-                                >
-                                  <td className="px-3 py-2">{r.month}</td>
-                                  <td className="px-3 py-2">{r.label}</td>
-                                  <td className="px-3 py-2 text-right text-amber-600 dark:text-amber-400">
-                                    {fmt(r.monthlyInterest)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right">
-                                    {fmt(r.cumulativeInterest)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-semibold">
-                                    {fmt(r.totalDue)}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                          <div className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden max-h-56 overflow-y-auto">
+                            {loan.itype === "emi" ? (
+                              // ── EMI AMORTIZATION SCHEDULE ──
+                              <table className="w-full text-xs">
+                                <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800">
+                                  <tr className="border-b border-gray-200 dark:border-gray-700">
+                                    <th className="text-left px-3 py-2 text-gray-400 font-medium">
+                                      Month
+                                    </th>
+                                    <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                      EMI
+                                    </th>
+                                    <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                      Principal
+                                    </th>
+                                    <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                      Interest
+                                    </th>
+                                    <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                      Balance
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {bdRows.map((r) => (
+                                    <tr
+                                      key={r.month}
+                                      className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800"
+                                    >
+                                      <td className="px-3 py-2">{r.label}</td>
+                                      <td className="px-3 py-2 text-right font-medium">
+                                        {fmt(r.emiAmount ?? 0)}
+                                      </td>
+                                      <td className="px-3 py-2 text-right text-blue-600 dark:text-blue-400">
+                                        {fmt(r.principalPart ?? 0)}
+                                      </td>
+                                      <td className="px-3 py-2 text-right text-amber-600 dark:text-amber-400">
+                                        {fmt(r.monthlyInterest)}
+                                      </td>
+                                      <td className="px-3 py-2 text-right font-semibold">
+                                        {fmt(r.balance ?? 0)}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            ) : (
+                              // ── SIMPLE/COMPOUND SCHEDULE ──
+                              <table className="w-full text-xs">
+                                <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800">
+                                  <tr className="border-b border-gray-200 dark:border-gray-700">
+                                    <th className="text-left px-3 py-2 text-gray-400 font-medium">
+                                      #
+                                    </th>
+                                    <th className="text-left px-3 py-2 text-gray-400 font-medium">
+                                      Month
+                                    </th>
+                                    <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                      Monthly Interest
+                                    </th>
+                                    <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                      Total Interest
+                                    </th>
+                                    <th className="text-right px-3 py-2 text-gray-400 font-medium">
+                                      Total Due
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {bdRows.map((r) => (
+                                    <tr
+                                      key={r.month}
+                                      className="border-b border-gray-100 dark:border-gray-800 last:border-none hover:bg-gray-50 dark:hover:bg-gray-800"
+                                    >
+                                      <td className="px-3 py-2">{r.month}</td>
+                                      <td className="px-3 py-2">{r.label}</td>
+                                      <td className="px-3 py-2 text-right text-amber-600 dark:text-amber-400">
+                                        {fmt(r.monthlyInterest)}
+                                      </td>
+                                      <td className="px-3 py-2 text-right">
+                                        {fmt(r.cumulativeInterest)}
+                                      </td>
+                                      <td className="px-3 py-2 text-right font-semibold">
+                                        {fmt(r.totalDue)}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          )}
+          {/* 👇 The Infinite Scroll Tripwire 👇 */}
+          {visibleCount < filtered.length && (
+            <div
+              ref={lastElementRef} // 👈 Updated to use the callback ref!
+              className="py-8 flex justify-center items-center text-sm text-gray-500 animate-pulse"
+            >
+              Loading more...
+            </div>
+          )}
+        </>
       )}
 
       {/* Add/Edit Drawer */}
@@ -1481,6 +1641,7 @@ export default function Dashboard() {
                   </label>
                   <input
                     type="text"
+                    autoFocus
                     value={form.name}
                     placeholder="Full name"
                     onChange={(e) => updateForm("name", e.target.value)}
@@ -1687,4 +1848,27 @@ function AnimatedNumber({
   }, [value, duration]);
 
   return <>{formatter(displayValue)}</>;
+}
+
+// Paste at the bottom of app/page.tsx
+function EmptyState({ onAddLoan }: { onAddLoan: () => void }) {
+  return (
+    <div className="flex flex-col items-center justify-center py-16 px-4 text-center bg-white dark:bg-gray-900 border border-dashed border-gray-300 dark:border-gray-700 rounded-2xl my-8">
+      <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-full mb-4 text-3xl">
+        📁
+      </div>
+      <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
+        No loans tracked yet
+      </h3>
+      <p className="text-gray-500 dark:text-gray-400 max-w-sm mb-6 mx-auto">
+        Keep track of money you have lent out, monitor interest, and manage expected return dates all in one place.
+      </p>
+      <button
+        onClick={onAddLoan}
+        className="flex items-center gap-2 bg-blue-600 text-white px-5 py-2.5 rounded-xl text-sm font-medium hover:bg-blue-700 transition-all shadow-sm mx-auto"
+      >
+        ➕ Add Your First Loan
+      </button>
+    </div>
+  );
 }
